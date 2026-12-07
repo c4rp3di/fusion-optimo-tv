@@ -68,6 +68,7 @@ object BuscadorMenu {
             e("Herramientas de desarrollo", pag, "🛠", "dev consola red inspeccionar devtools", AccionMenu.HERRAMIENTAS),
             e("Ir a la pantalla de inicio", pag, "⌂", "home portada", AccionMenu.IR_INICIO),
             e("Reproducir vídeo en otra app", pag, "▶", "video externo reproductor", AccionMenu.REPRODUCIR_MEDIO),
+            e("Guardar el vídeo en el dispositivo", pag, "⬇", "video descargar medio archivo guardar", AccionMenu.GUARDAR_MEDIO),
             e("Abrir enlace de Mega en otra app", pag, "▶", "mega", AccionMenu.ABRIR_MEGA),
             e("Esta página", "Menú", "📄", "pagina actual", pagina = MenuLateral.PAGINA),
             // Multimedia
