@@ -96,6 +96,7 @@ object BarraConfig {
         ElementoBarra("enlaces", "Buscar enlaces en la página", "🔗", 36, G_HERR, AccionMenu.BUSCAR_ENLACES),
         ElementoBarra("rastrear", "Rastrear el sitio", "🕸", 36, G_HERR, AccionMenu.RASTREAR),
         ElementoBarra("medio", "Reproducir el vídeo detectado", "▶", 36, G_HERR, AccionMenu.REPRODUCIR_MEDIO),
+        ElementoBarra("medio_guardar", "Guardar el vídeo detectado", "⬇", 36, G_HERR, AccionMenu.GUARDAR_MEDIO),
 
         ElementoBarra("buscatodo", "Buscador universal (pestañas, marcadores, historial, ajustes…)", "🔍", 36, G_OPTIMO, AccionMenu.BUSCADOR),
         ElementoBarra("centro", "Centro de protección", "🔰", 36, G_OPTIMO, AccionMenu.CENTRO),
