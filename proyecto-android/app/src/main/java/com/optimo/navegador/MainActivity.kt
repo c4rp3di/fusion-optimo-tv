@@ -1192,7 +1192,19 @@ class MainActivity : Activity() {
     }
 
     /** Lo que el panel del escudo y el centro de protección piden a esta pantalla. */
-    private val anfitrion = object : AnfitrionProteccion {
+    /**
+     * Lo que casi todos los anfitriones piden igual (aviso, copiar, compartir, volver al menú, reinstalar anuncios): se implementa
+     * aquí una vez y cada anfitrión lo recibe por delegación. Debe declararse antes que ellos: se usa al crearlos.
+     */
+    private val comun = object : ConAviso, ConCopia, ConMenu, ConAnuncios, ConCompartir {
+        override fun avisar(texto: String) = toast(texto)
+        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
+        override fun volverAlMenu() = abrirMenuLateral()
+        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
+        override fun compartir(url: String) = this@MainActivity.compartir(url)
+    }
+
+    private val anfitrion = object : AnfitrionProteccion, ConAviso by comun, ConMenu by comun {
         override fun estado(p: Pestana) = estadoEscudo(p)
 
         override fun fijarBloqueoGlobal(activo: Boolean) {
@@ -1250,7 +1262,6 @@ class MainActivity : Activity() {
         }
 
         override fun abrirCentro() = this@MainActivity.abrirCentro()
-        override fun volverAlMenu() = abrirMenuLateral()
         override fun pestanaActual(): Pestana? = actual
 
         override fun abrir(destino: Destino) {
@@ -1270,8 +1281,6 @@ class MainActivity : Activity() {
                 Destino.BARRA -> abrirAspecto(PanelAspecto.BARRA)
             }
         }
-
-        override fun avisar(texto: String) = toast(texto)
 
         override fun confirmar(titulo: String, mensaje: String, boton: String, accion: () -> Unit) {
             nuevoDialogo()
@@ -1569,7 +1578,7 @@ class MainActivity : Activity() {
         aplicarOscuro(w, oscuroPara(hostWeb))
         w.settings.blockNetworkImage = imagenesBloqueadas(w, hostWeb)
         w.settings.textZoom = ajustes.textoZoomEfectivo(hostWeb)
-        gestorCookies(w).setAcceptThirdPartyCookies(w, ajustes.cookiesTercerosEn(hostWeb))
+        gestorCookies(w).setAcceptThirdPartyCookies(w, ajustes.bloqueoPausadoEn(hostWeb) || ajustes.cookiesTercerosEn(hostWeb))
     }
 
     private fun aplicarOscuro(w: WebView, oscuro: Boolean) {
@@ -1628,7 +1637,7 @@ class MainActivity : Activity() {
         aplicarOscuro(w, oscuroPara(h))
         w.settings.blockNetworkImage = imagenesBloqueadas(w, h)
         w.settings.textZoom = ajustes.textoZoomEfectivo(h)
-        gestorCookies(w).setAcceptThirdPartyCookies(w, ajustes.cookiesTercerosEn(h))
+        gestorCookies(w).setAcceptThirdPartyCookies(w, ajustes.bloqueoPausadoEn(h) || ajustes.cookiesTercerosEn(h))
     }
 
     /** Gestor de cookies del perfil al que pertenece el WebView (el privado tiene el suyo). */
@@ -1665,7 +1674,7 @@ class MainActivity : Activity() {
 
     private fun crearPestana(privada: Boolean, url: String?, cargada: Boolean, activarYa: Boolean = true): Pestana? {
         if (privada && !perfilesOk) {
-            toast("Las pestañas privadas aisladas no están disponibles con este motor web")
+            toast("Tu WebView no admite pestañas privadas aisladas. Actualiza «Android System WebView».")
             return null
         }
         if (pestanas.size >= MAX_PESTANAS) {
@@ -2176,7 +2185,7 @@ class MainActivity : Activity() {
         BuscadorUniversal(this, paleta, anfitrionBuscador, actual?.privada == true, consulta).mostrar()
     }
 
-    private val anfitrionBuscador = object : AnfitrionBuscador {
+    private val anfitrionBuscador = object : AnfitrionBuscador, ConCopia by comun, ConCompartir by comun {
         override fun pestanas(): List<Pestana> = ArrayList(pestanas)
         override fun activa(): Pestana? = actual
         override fun activar(p: Pestana) = this@MainActivity.activar(p)
@@ -2222,8 +2231,6 @@ class MainActivity : Activity() {
         override fun editarRegla(host: String) = mostrarReglasUsuario(host.ifEmpty { null })
         override fun ejecutar(a: AccionMenu) = ejecutarMenu(a)
         override fun abrirMenu(pagina: String) = abrirMenuLateral(pagina)
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun compartir(texto: String) = this@MainActivity.compartir(texto)
     }
 
     // ---------------------------------------------------------------- privacidad y datos (CentroPrivacidad.kt)
@@ -2240,16 +2247,12 @@ class MainActivity : Activity() {
         nuevoCentroPrivacidad(pagina, sitio, filtro).mostrar()
     }
 
-    private val anfitrionPrivacidad = object : AnfitrionPrivacidad {
+    private val anfitrionPrivacidad = object : AnfitrionPrivacidad, ConAviso by comun, ConCopia by comun, ConMenu by comun, ConAnuncios by comun {
         override fun pestana(): Pestana? = actual
-        override fun avisar(texto: String) = toast(texto)
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun volverAlMenu() = abrirMenuLateral()
         override fun paginasGuardadas() = abrirGuardados(PantallaGuardados.PAGINAS)
         override fun listasEnlaces() = abrirGuardados(PantallaGuardados.LISTAS)
         override fun reglasDe(sitio: String) = mostrarReglasUsuario(sitio)
         override fun almacenamientoDe(p: Pestana) = inspeccionarAlmacenamiento(p)
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
         override fun borrarSesionGuardada() = this@MainActivity.borrarSesionGuardada()
 
         override fun hostsAbiertos(): List<String> =
@@ -2294,7 +2297,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private val anfitrionAspecto = object : AnfitrionAspecto {
+    private val anfitrionAspecto = object : AnfitrionAspecto, ConAviso by comun, ConMenu by comun {
         override fun pestana(): Pestana? = actual
         override fun ocultarElemento() = ocultarElementoTocando()
 
@@ -2339,11 +2342,9 @@ class MainActivity : Activity() {
             AccesosInicio.efectivos(ajustes, marcadores).filter { AccesosInicio.valido(it.second) }.take(ajustes.inicioMaxAccesos)
         override fun coloresInicio(): Colores = this@MainActivity.coloresInicio()
         override fun normalizarUrl(texto: String): String? = this@MainActivity.normalizarUrl(texto)
-        override fun avisar(texto: String) = toast(texto)
-        override fun volverAlMenu() = abrirMenuLateral()
     }
 
-    private val anfitrionPestanas = object : AnfitrionPestanas {
+    private val anfitrionPestanas = object : AnfitrionPestanas, ConAviso by comun, ConCopia by comun, ConCompartir by comun {
         override fun pestanas(): List<Pestana> = ArrayList(this@MainActivity.pestanas)
         override fun actual(): Pestana? = this@MainActivity.actual
         override fun titulo(p: Pestana): String = tituloDe(p)
@@ -2393,9 +2394,6 @@ class MainActivity : Activity() {
         }
 
         override fun usoHace(p: Pestana): Long = android.os.SystemClock.elapsedRealtime() - p.ultimoUsoMs
-        override fun compartir(url: String) = this@MainActivity.compartir(url)
-        override fun copiar(url: String) = this@MainActivity.copiar(url)
-        override fun avisar(texto: String) = toast(texto)
     }
 
     // ---------------------------------------------------------------- guardados (Guardados.kt)
@@ -2410,16 +2408,13 @@ class MainActivity : Activity() {
         ).mostrar()
     }
 
-    private val anfitrionGuardados = object : AnfitrionGuardados {
+    private val anfitrionGuardados = object : AnfitrionGuardados, ConAviso by comun, ConCopia by comun, ConMenu by comun, ConCompartir by comun {
         override fun abrir(url: String) = cargarEnActual(url)
 
         override fun abrirNueva(url: String) {
             nuevaPestana(url)
         }
 
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun compartir(url: String) = this@MainActivity.compartir(url)
-        override fun avisar(texto: String) = toast(texto)
         override fun quitarMarcador(url: String) = quitarMarcadorUrl(url)
         override fun esLocal(url: String): Boolean = esMarcadorLocal(url)
 
@@ -2445,7 +2440,6 @@ class MainActivity : Activity() {
         override fun borrarHistorialDe(sitio: String) = limpieza.quitarHistorialDe(sitio)
         override fun cerradas(): Int = this@MainActivity.cerradas.size
         override fun reabrir() = mostrarCerradas()
-        override fun volverAlMenu() = abrirMenuLateral()
 
         override fun borrarDatosApp(espacio: String) = limpieza.borrarDatosSitio(AppLocal.host(espacio))
         override fun quitarApp(espacio: String) = quitarAppRegistrada(espacio)
@@ -2495,6 +2489,14 @@ class MainActivity : Activity() {
             AccionMenu.REPRODUCIR_MEDIO -> {
                 val medio = p?.medioDetectado
                 if (p != null && medio != null) controlMedios.elegirApp(medio, null, p, p.web?.settings?.userAgentString, p.titulo)
+            }
+            AccionMenu.GUARDAR_MEDIO -> {
+                val medio = p?.medioDetectado
+                if (p == null || medio == null || !EnlacesArchivo.esDescargable(medio) || ReproductorExterno.esManifiesto(medio) || ReproductorExterno.esMagnet(medio)) {
+                    toast("No hay un vídeo que se pueda guardar como archivo en esta página")
+                } else {
+                    controlDescargas.descargar(EnlacesArchivo.destino(medio), p.web?.settings?.userAgentString, null, null, p.privada)
+                }
             }
             AccionMenu.ABRIR_MEGA -> if (p != null) controlMedios.elegirApp(p.url, null, p, null, p.titulo)
             AccionMenu.PAGINAS_GUARDADAS -> abrirGuardados(PantallaGuardados.PAGINAS)
@@ -2578,6 +2580,8 @@ class MainActivity : Activity() {
         if (android.os.SystemClock.uptimeMillis() - q.nacidoMs > 15000L) return false
         val host = (uri.host ?: "").lowercase()
         if (host.isEmpty()) return false
+        // «Ver sin protección»: no se cierra nada en los sitios pausados (la emergente cuenta con el sitio de la pestaña que la abrió o con el suyo).
+        if (proteccionSitio.pausadoEn(q.url) || ajustes.bloqueoPausadoEn(host)) return false
         val anuncio = ajustes.bloquearAnuncios && AdBlock.bloquea(host)
         val esperado = q.enlaceEsperado
         val otroSitio = esperado != null && !mismoSitio(host, esperado)
@@ -2600,6 +2604,7 @@ class MainActivity : Activity() {
         val host = (uri.host ?: "").lowercase()
         if (host.isEmpty()) return false
         val actualHost = Omnibox.hostDe(p.url).lowercase()
+        if (ajustes.bloqueoPausadoEn(actualHost)) return false // «Ver sin protección»
         // El modo del sitio (si lo tiene) manda: «permitir todas» deja pasar; recomendado y estricto bloquean aunque el ajuste general no.
         val modoSitio = ajustes.emergentesEn(actualHost)
         if (modoSitio == 2) return false
@@ -2673,7 +2678,7 @@ class MainActivity : Activity() {
     private fun mostrarSegundoPlano() = abrirMultimedia(PanelMultimedia.SEGUNDO_PLANO)
     private fun mostrarAjustesLectura() = abrirMultimedia(PanelMultimedia.LECTURA)
 
-    private val anfitrionWeb = object : AnfitrionWeb {
+    private val anfitrionWeb = object : AnfitrionWeb, ConAviso by comun {
         override fun paleta(): Paleta = paleta
         override fun uaEscritorio(): String = uaEscritorio
         override fun controlMedios(): ControlMedios = this@MainActivity.controlMedios
@@ -2723,8 +2728,6 @@ class MainActivity : Activity() {
         override fun agenteAlEmpezar(w: WebView) = agenteDev.alEmpezar(w)
         override fun silenciadorAlEmpezar(w: WebView, silenciada: Boolean) = silenciador.alEmpezar(w, silenciada)
 
-        override fun avisar(texto: String) = toast(texto)
-
         override fun devAlNavegar(p: Pestana) {
             if (p === actual && ::herramientas.isInitialized) herramientas.alNavegar()
         }
@@ -2738,7 +2741,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private val anfitrionChrome = object : AnfitrionChrome {
+    private val anfitrionChrome = object : AnfitrionChrome, ConAviso by comun {
         override fun mensajeLectura(p: Pestana, texto: String) = alMensajeLectura(p, texto)
 
         override fun esMensajeDelAgente(msg: String): Boolean =
@@ -2749,7 +2752,6 @@ class MainActivity : Activity() {
         }
 
         override fun contarEmergente(p: Pestana) = this@MainActivity.contarEmergente(p)
-        override fun avisar(texto: String) = toast(texto)
         override fun crearPestanaEmergente(p: Pestana, libre: Boolean): Pestana? = crearPestana(p.privada, null, true, libre)
 
         override fun mostrarEmergenteTras(nueva: Pestana, ms: Long) {
@@ -2813,10 +2815,8 @@ class MainActivity : Activity() {
         override fun ocultarVistaCompleta() = quitarPantallaCompleta()
     }
 
-    private val anfitrionControlMedios = object : AnfitrionControlMedios {
+    private val anfitrionControlMedios = object : AnfitrionControlMedios, ConAviso by comun, ConCopia by comun {
         override fun pestanaActual(): Pestana? = actual
-        override fun avisar(texto: String) = toast(texto)
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
         override fun cargarEnActual(url: String) = this@MainActivity.cargarEnActual(url)
         override fun opciones(titulo: String?, items: List<Pair<String, () -> Unit>>) = this@MainActivity.opciones(titulo, items)
         override fun nuevoDialogo(): DialogoHoja = this@MainActivity.nuevoDialogo()
@@ -2825,7 +2825,7 @@ class MainActivity : Activity() {
 
     private val controlMedios by lazy { ControlMedios(this, paleta, ajustes, anfitrionControlMedios) }
 
-    private val anfitrionMultimedia = object : AnfitrionMultimedia {
+    private val anfitrionMultimedia = object : AnfitrionMultimedia, ConMenu by comun {
         override fun descripcionMedia(magnet: Boolean): String = controlMedios.descripcionModo(magnet)
         override fun elegirModoMedia(magnet: Boolean) = controlMedios.elegirModo(magnet)
         override fun nombresAudioPestanas(): List<String> = NOMBRES_AUDIO_PESTANAS
@@ -2859,7 +2859,6 @@ class MainActivity : Activity() {
             }
         }
 
-        override fun volverAlMenu() = abrirMenuLateral()
     }
 
     private fun abrirAjustesBateria() {
@@ -2882,7 +2881,7 @@ class MainActivity : Activity() {
     private fun mostrarDominiosPropios() = abrirBloqueo(PanelBloqueo.DOMINIOS)
     private fun mostrarReglasUsuario(sitio: String? = null) = abrirBloqueo(PanelBloqueo.REGLAS, sitio)
 
-    private val anfitrionBloqueo = object : AnfitrionBloqueo {
+    private val anfitrionBloqueo = object : AnfitrionBloqueo, ConAviso by comun, ConAnuncios by comun {
         override fun actualizarListas(forzarCompilar: Boolean) = this@MainActivity.actualizarListas(forzarCompilar)
 
         override fun aplicarTecnicas() {
@@ -2890,8 +2889,6 @@ class MainActivity : Activity() {
             toast("Recarga la página para aplicar los cambios")
         }
 
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
-        override fun avisar(texto: String) = toast(texto)
         override fun volverAProteccion() = abrirCentro()
     }
 
@@ -2951,11 +2948,8 @@ class MainActivity : Activity() {
     /** Interfaz del rastreador (configurar, progreso y resultados); el motor está en Rastreador.kt. */
     private val rastreoUI by lazy { RastreadorUI(this, paleta, ajustes, anfitrionRastreador) }
 
-    private val anfitrionRastreador = object : AnfitrionRastreador {
-        override fun avisar(texto: String) = toast(texto)
+    private val anfitrionRastreador = object : AnfitrionRastreador, ConAviso by comun, ConCopia by comun, ConCompartir by comun {
         override fun avisarConAccion(texto: String, boton: String, accion: () -> Unit) = avisoAccion.mostrar(texto, boton, 7000L, accion)
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun compartir(texto: String) = this@MainActivity.compartir(texto)
         override fun nuevaPestana(url: String, privada: Boolean) {
             this@MainActivity.nuevaPestana(url, privada)
         }
@@ -3492,8 +3486,7 @@ class MainActivity : Activity() {
         nuevoDialogo()
             .setTitle("Optimo " + versionInstalada())
             .setMessage(
-                "Navegador ligero sobre WebView (motor Chromium).\n" +
-                    "Motor en uso: " + (MotorWeb.estado()?.detalle() ?: "desconocido") + "\n\n" +
+                "Navegador ligero sobre el WebView del sistema (motor Chromium).\n\n" +
                     "• Bloqueador de anuncios y rastreadores por dominio (" + (AdBlock.TOTAL + ListasManager.filtro.totalDominios) + " dominios, con las listas descargadas), con técnicas extra: vídeo de anuncio sustituido por uno vacío válido, scripts sustitutos, ocultar huecos y saltar anuncios (se eligen en Ajustes). Mantén pulsado un anuncio para ocultarlo o bloquear su dominio.\n" +
                     "• Ventanas emergentes: cierra las pestañas de anuncios, limita una por toque y bloquea redirecciones automáticas (Ajustes › Protección y privacidad; por sitio desde el escudo de la barra).\n" +
                     "• Silenciar pestañas: altavoz en la barra de direcciones (aparece si la pestaña suena o está silenciada), en el candado y en la lista de pestañas.\n" +
@@ -3797,11 +3790,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private val anfitrionCapas = object : AnfitrionCapas {
+    private val anfitrionCapas = object : AnfitrionCapas, ConAviso by comun, ConAnuncios by comun {
         override fun scriptMuros(): String = anuncios.scriptMuros()
         override fun aplicarCss(web: WebView, css: String) = anuncios.aplicarCssAhora(web, css)
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
-        override fun avisar(texto: String) = toast(texto)
     }
 
     private val capas by lazy { CapasPagina(this, paleta, anfitrionCapas) }
@@ -3813,7 +3804,7 @@ class MainActivity : Activity() {
 
     private val avisoAccion by lazy { AvisoConAccion(this, raizVista) }
 
-    private val anfitrionElementos = object : AnfitrionElementos {
+    private val anfitrionElementos = object : AnfitrionElementos, ConAviso by comun, ConAnuncios by comun {
         override fun avisarConAccion(texto: String, boton: String, accion: () -> Unit) = avisoAccion.mostrar(texto, boton, 7000L, accion)
 
         override fun scriptElemento(x: Float, y: Float, nivel: Int): String = anuncios.scriptElemento(x, y, nivel)
@@ -3823,17 +3814,15 @@ class MainActivity : Activity() {
 
         override fun aplicarReglas(web: WebView, host: String) = anuncios.aplicarAhora(web, host)
         override fun aplicarCss(web: WebView, css: String) = anuncios.aplicarCssAhora(web, css)
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
 
         override fun editarCss(titulo: String, inicial: String, pista: String, conAyuda: Boolean, alGuardar: (String) -> Unit) =
             this@MainActivity.editarCss(titulo, inicial, pista, conAyuda, alGuardar)
 
-        override fun avisar(texto: String) = toast(texto)
     }
 
     private val elementos by lazy { ElementosPagina(this, paleta, anfitrionElementos) }
 
-    private val anfitrionSitio = object : AnfitrionSitio {
+    private val anfitrionSitio = object : AnfitrionSitio, ConAviso by comun, ConAnuncios by comun {
         override fun recargar(p: Pestana, sitio: String) {
             val w = p.web
             if (w != null) {
@@ -3844,7 +3833,6 @@ class MainActivity : Activity() {
         }
 
         override fun aplicarTexto() = anfitrionAspecto.aplicarTexto()
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
 
         override fun elegirElemento(p: Pestana) {
             p.eligiendo = true
@@ -3856,7 +3844,6 @@ class MainActivity : Activity() {
         override fun reglasDe(sitio: String) = mostrarReglasUsuario(sitio)
         override fun editarCss(p: Pestana, sitio: String) = editarCssSitio(p, sitio)
         override fun datosDelSitio(sitio: String) = abrirPrivacidad(CentroPrivacidad.SITIO, sitio)
-        override fun avisar(texto: String) = toast(texto)
     }
 
     // ---------------------------------------------------------------- ajustes de lectura y voz
@@ -3921,15 +3908,13 @@ class MainActivity : Activity() {
 
     private val proteccionSitio by lazy { ProteccionSitio(ajustes, anfitrionProteccion) }
 
-    private val anfitrionProteccion = object : AnfitrionProteccionSitio {
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
+    private val anfitrionProteccion = object : AnfitrionProteccionSitio, ConAviso by comun, ConAnuncios by comun {
         override fun recargarPestanas(condicion: (String) -> Boolean) {
             for (q in pestanas) {
                 val w = q.web ?: continue
                 if (condicion(q.url)) w.reload()
             }
         }
-        override fun avisar(texto: String) = toast(texto)
         override fun opciones(titulo: String, items: List<Pair<String, () -> Unit>>) = this@MainActivity.opciones(titulo, items)
         override fun abrirCentro() = this@MainActivity.abrirCentro()
     }
@@ -4312,7 +4297,7 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- descargas (ControlDescargas.kt)
 
-    private val anfitrionControlDescargas = object : AnfitrionControlDescargas {
+    private val anfitrionControlDescargas = object : AnfitrionControlDescargas, ConAviso by comun, ConCopia by comun, ConMenu by comun {
         override fun httpPermitido(host: String): Boolean = httpPermitido.contains(host)
 
         override fun cookiesDe(url: String, privada: Boolean): String? {
@@ -4330,13 +4315,10 @@ class MainActivity : Activity() {
 
         override fun paginaActual(): String = actual?.url ?: ""
         override fun appActual(): Pestana? = actual
-        override fun avisar(texto: String) = toast(texto)
         override fun abrirEnPestana(url: String) {
             nuevaPestana(url)
         }
 
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun volverAlMenu() = abrirMenuLateral()
     }
 
     private val controlDescargas by lazy { ControlDescargas(this, paleta, ajustes, anfitrionControlDescargas) }
