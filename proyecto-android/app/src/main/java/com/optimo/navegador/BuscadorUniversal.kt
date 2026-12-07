@@ -4,7 +4,7 @@ import android.app.Activity
 import android.widget.LinearLayout
 
 /** Lo que el buscador universal necesita de MainActivity: datos abiertos y acciones sobre ellos. */
-interface AnfitrionBuscador {
+interface AnfitrionBuscador : ConCopia, ConCompartir {
     fun pestanas(): List<Pestana>
     fun activa(): Pestana?
     fun activar(p: Pestana)
@@ -29,8 +29,6 @@ interface AnfitrionBuscador {
     fun editarRegla(host: String)
     fun ejecutar(a: AccionMenu)
     fun abrirMenu(pagina: String)
-    fun copiar(texto: String)
-    fun compartir(texto: String)
 }
 
 enum class TipoBusqueda(val etiqueta: String, val icono: String, val alias: List<String>) {
