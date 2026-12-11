@@ -2,6 +2,7 @@ package com.optimo.navegador
 
 import android.app.Application
 import android.os.Build
+import android.webkit.WebView
 import android.widget.Toast
 import com.norman.webviewup.lib.UpgradeCallback
 import com.norman.webviewup.lib.WebViewUpgrade
@@ -11,13 +12,26 @@ import com.norman.webviewup.lib.source.UpgradePackageSource
  * Optimo TV: carga el «Android System WebView» de Google en lugar del WebView del sistema, solo dentro de esta app.
  * Tiene que hacerse aquí, antes de que cualquier pantalla cree un WebView. Si falla, se sigue con el del sistema.
  * Con este método el proceso que dibuja las páginas no está aislado como con el WebView normal.
+ *
+ * La ventana privada vive en su propio proceso (:privada) con su propia carpeta de datos del WebView, que se borra
+ * al arrancar ese proceso y al cerrar la ventana.
  */
 class AplicacionTV : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        val proceso = if (Build.VERSION.SDK_INT >= 28) getProcessName() else packageName
         // La librería crea procesos auxiliares (:sandboxed_processN): en ellos no hay que cambiar nada.
-        if (Build.VERSION.SDK_INT < 28 || getProcessName() != packageName) return
+        if (proceso.contains(":sandboxed_process")) return
+        if (proceso.endsWith(":privada")) {
+            try {
+                borrarDatosPrivados()
+                WebView.setDataDirectorySuffix(SUFIJO_PRIVADO)
+            } catch (e: Throwable) {
+                // Sin carpeta propia no se puede garantizar el aislamiento: la ventana privada no se abre.
+                privadaDisponible = false
+            }
+        }
         try {
             WebViewUpgrade.addUpgradeCallback(object : UpgradeCallback {
                 override fun onUpgradeProcess(percent: Float) {}
@@ -36,15 +50,26 @@ class AplicacionTV : Application() {
         }
     }
 
+    private fun borrarDatosPrivados() {
+        for (raiz in listOfNotNull(dataDir, cacheDir, codeCacheDir)) {
+            raiz.listFiles()?.filter { it.name.contains(SUFIJO_PRIVADO, true) }?.forEach { it.deleteRecursively() }
+        }
+    }
+
     private fun avisar() {
         Toast.makeText(this, "No se pudo cargar el WebView de Google: se usa el del sistema", Toast.LENGTH_LONG).show()
     }
 
     companion object {
         private const val PAQUETE = "com.google.android.webview"
+        const val SUFIJO_PRIVADO = "privada"
 
         /** True si esta sesión está usando el motor de Google. */
         var motorDeGoogle = false
+            private set
+
+        /** False si en el proceso privado no se pudo separar la carpeta de datos. */
+        var privadaDisponible = true
             private set
     }
 }
