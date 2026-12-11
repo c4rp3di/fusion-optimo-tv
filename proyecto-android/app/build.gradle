@@ -11,8 +11,8 @@ android {
         applicationId 'com.optimo.navegador.tv'
         minSdk 26
         targetSdk 34
-        versionCode 132
-        versionName '1.70.9-tv1'
+        versionCode 133
+        versionName '1.70.9-tv2'
     }
 
     // Firma propia de Optimo: el workflow de Fusion genera apk-build/debug.keystore
