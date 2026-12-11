@@ -14,7 +14,7 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = 'Optimo'
+rootProject.name = 'OptimoTV'
 
 include ':app'
 
