@@ -17,7 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** Lo que el panel de Aspecto necesita de MainActivity. */
-interface AnfitrionAspecto : ConAviso, ConMenu {
+interface AnfitrionAspecto {
     fun pestana(): Pestana?
     fun ocultarElemento()
     fun quitarCapa()
@@ -34,6 +34,8 @@ interface AnfitrionAspecto : ConAviso, ConMenu {
     fun accesosActuales(): List<Pair<String, String>>
     fun coloresInicio(): Colores
     fun normalizarUrl(texto: String): String?
+    fun avisar(texto: String)
+    fun volverAlMenu()
 }
 
 /**
