@@ -199,14 +199,14 @@ class MiniaturasEnlaces(
         for (salto in 0..3) {
             val host = hostDe(url)
             if (host.isEmpty() || (bloquear && AdBlock.bloquea(host)) || !RedSegura.permitido(host, hostOrigen)) return null
-            val c = try { URL(url).openConnection() as HttpURLConnection } catch (e: Exception) { return null }
+            val c = try { ClienteSeguro.abrir(url, hostOrigen) } catch (e: Exception) { return null }
             try {
                 c.connectTimeout = 8000
                 c.readTimeout = 10000
                 c.instanceFollowRedirects = false
                 c.setRequestProperty("User-Agent", ua)
                 c.setRequestProperty("Accept", "image/avif,image/webp,image/*;q=0.8,*/*;q=0.3")
-                if (referencia.startsWith("http")) c.setRequestProperty("Referer", referencia)
+                PoliticaRed.referer(referencia, url)?.let { c.setRequestProperty("Referer", it) }
                 val codigo = c.responseCode
                 if (codigo in 301..308 && codigo != 304) {
                     val destino = c.getHeaderField("Location") ?: return null
