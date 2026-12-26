@@ -28,6 +28,14 @@ proyecto y lo conserva: firma propia, distinta de cualquier otra app, estable en
 `Omnibox.kt`, `Silenciador.kt` (silenciar pestañas), `AppsMedia.kt` (apps externas para multimedia/magnets), `AdBlock.kt`, `Paginas.kt` (logica pura), `Almacen.kt` (marcadores, historial, ajustes), `AlmacenSeguro.kt` (cifrado local), `Marcadores.kt` (marcadores y carpetas), `Modelo.kt`, `ServicioSegundoPlano.kt` (reproducción con la pantalla bloqueada), `PanelDev.kt` / `DevAgente.kt` / `DevDatos.kt` (herramientas de desarrollo).
 
 
+## 1.92.0 — OptimoTor integrada: Tor se conecta y desconecta solo
+- **Proxy o Tor** conecta **OptimoTor** (la app de Tor hecha para Optimo) al elegir «Tor (SOCKS)» o «Tor (HTTP)», y también al abrir Optimo si ya estaba elegido. Mientras Tor conecta, las páginas **esperan** (no fallan ni salen por tu IP real) y cargan solas al terminar; si no responde en 90 s se dejan de retener y fallan cerradas.
+- **Se desconecta** al quitar el proxy o elegir otro que no sea Tor, al cerrar Optimo, y al quitarla de «apps recientes» (servicio sin notificación `VigilanteTor`).
+- Si OptimoTor eligió otros puertos que los habituales, Optimo usa los suyos (los dos ajustes de Tor son «direcciones tipo» que se resuelven al aplicar).
+- Escudo › Anonimato: fila **OptimoTor** (estado, IP y país de salida; conectar/desconectar, nueva identidad, abrir) y el interruptor **Conectar OptimoTor solo** (por defecto activado). La fila de Orbot solo sale si Orbot está instalado.
+- Los avisos de `.onion` recomiendan **Tor (SOCKS)**: el túnel HTTP de Tor solo admite conexiones https (CONNECT) y no abre bien las `http://`. «Tor (HTTP)» pasa a llamarse «solo https».
+- Control por permiso de firma `com.optimo.tor.permission.CONTROL` (misma clave en las dos apps; **instala OptimoTor antes que Optimo**). Nuevo: `OptimoTorControl.kt`, `VigilanteTor.kt`; cambios en `Anonimato.kt`, `MainActivity.kt`, `PanelProteccion.kt`, `Almacen.kt` (`anonTorAuto`, entra en la copia) y el manifiesto. Sin compilar.
+
 ## 1.6.0 — Integración con Optimo Play
 
 Si está instalada la app **Optimo Play** (`com.optimo.play`), Optimo le entrega el contenido multimedia:
@@ -1184,3 +1192,450 @@ Sin compilar ni probar todavía (sobre 1.51.0). Cierra los pendientes de pestañ
 
 - **PWA, manifiestos e iconos:** el host de origen deja de ser una variable global compartida (condición de carrera entre análisis simultáneos) y se pasa como argumento a cada descarga.
 - **Permisos de cámara, micrófono y ubicación en aplicaciones:** solo para la página que se está viendo, con origen exacto (sin equivalencia «www») y dentro del ámbito; un iframe de otro origen no recibe permisos. La navegación no cambia.
+
+## 1.71.0 — Anfitrión común (menos código repetido en MainActivity)
+
+- **`AnfitrionComun.kt`**: cinco interfaces pequeñas (`ConAviso`, `ConCopia`, `ConMenu`, `ConAnuncios`, `ConCompartir`) con lo que casi todos los «anfitriones» (las interfaces con las que cada pantalla o control pide cosas a `MainActivity`) necesitaban por igual: `avisar`, `copiar`, `volverAlMenu`, `reinstalarAnuncios` y `compartir`.
+- `MainActivity` las implementa **una sola vez** (objeto `comun`) y cada anfitrión las recibe por delegación (`object : AnfitrionX, ConAviso by comun`). 18 interfaces declaran ahora `: ConAviso, …` en lugar de repetir los métodos, y se han quitado 38 métodos repetidos de los 18 objetos de la actividad (de 4.660 a 4.632 líneas, y unas 40 menos en las interfaces). Al crear un anfitrión nuevo ya no hay que repetirlos.
+- Mismo comportamiento: se comprobó que los 38 métodos quitados tenían exactamente el mismo cuerpo en todos los objetos, que cada objeto sigue cumpliendo toda su interfaz (propia más heredada) y que `comun` se declara antes que los objetos que lo usan.
+- El Kotlin, sin compilar ni probar en el móvil. No debería notarse nada: es un cambio de estructura.
+
+## 1.72.0 — Ver sin protección y guardar el vídeo detectado
+
+- **Ver sin protección** (antes «pausar el bloqueo»): la pausa por sitio, con 15 min / 1 h / 24 h / hasta reanudar y reanudación automática, ahora detiene **todo** en ese sitio y sus subdominios: bloqueo de peticiones, técnicas de página, reglas propias (ocultar elementos y CSS), cierre de emergentes, bloqueo de redirecciones automáticas y la regla de cookies de terceros (se aceptan). La pausa es del **sitio** (todas sus pestañas se recargan). Al caducar o reanudar se recarga y todo vuelve.
+- Los textos pasan a «Ver sin protección» / «Protección reanudada». Lo que no se toca: imágenes, modo oscuro, escritorio y la protección de red local (seguridad del navegador, no del sitio).
+- **Guardar el vídeo detectado**: en Menú › Esta página, bajo «Reproducir vídeo en otra app…», aparece «Guardar el vídeo en el dispositivo» con el archivo que se reproduciría (misma descarga que «Guardar en el dispositivo» de los enlaces). No sale para magnets ni manifiestos (.m3u8/.mpd), que son listas de trozos y no un archivo. También en el buscador del menú y como botón opcional de la barra.
+- Sin compilar ni probar en el móvil.
+
+## 1.73.0 — Guardar vídeos de listas m3u8 y mpd (HLS y DASH)
+
+- «Guardar el vídeo en el dispositivo» (Menú › Esta página) ahora también sirve cuando lo detectado es una lista `.m3u8` o `.mpd`: se lee la lista, se elige la calidad (con tamaño aproximado) y se baja en segundo plano con una notificación de progreso y botón Cancelar. Los trozos se unen en un solo archivo (mp4) que queda en Descargas y en la lista de Descargas.
+- Archivos nuevos: `FlujoMedios.kt` (lectura de listas HLS y DASH: plantillas con `$Number$`/`$Time$`, líneas de tiempo, listas de segmentos, archivo único), `RedFlujo.kt` (peticiones con las mismas cabeceras que la página —agente, Referer, Origin y cookies del sitio de la lista—, redirecciones comprobadas, sin red local, reintentos y reanudación), `ServicioDescargaFlujo.kt` (trabajo, servicio en primer plano de tipo «sincronización de datos» y unión de pistas con MediaExtractor/MediaMuxer, sin recodificar y sin librerías) y `DescargaFlujo.kt` (elegir calidad y lanzar).
+- Audio y vídeo separados (lo habitual en DASH y en algunos HLS): se bajan las dos pistas y se unen; si la unión falla se guardan por separado. HLS de un solo flujo en `.ts` se intenta pasar a mp4 y, si no, se guarda el `.ts`.
+- Se rechazan con un mensaje claro: directos, DRM (`ContentProtection`), HLS cifrado (AES-128) y HLS con rangos de bytes. Si el servidor responde 403/404/410 se avisa de que la dirección puede haber caducado.
+- Antes de empezar se comprueba que hay espacio (≈2,3 veces el tamaño estimado: pistas temporales, unión y copia final).
+- Manifiesto: permiso `FOREGROUND_SERVICE_DATA_SYNC` y servicio `ServicioDescargaFlujo`.
+- Sin compilar ni probar en el móvil. Es la parte más delicada de Optimo: puede fallar según cómo empaquete cada web sus listas.
+
+## 1.74.0 — Archivos locales y aplicaciones web fuera de MainActivity
+
+- **`ControlLocales.kt`** reúne el código de los archivos .html del dispositivo («abrir con Optimo») y de las aplicaciones web locales, que estaba en `MainActivity` (–421 líneas, de 4.651 a 4.230): elegir cómo abrirlos (copia temporal o guardada, con o sin scripts), registrar y localizar las copias, identificar copias idénticas por su huella, mantener la carpeta de copias, los límites de tamaño y número, y los marcadores de archivos locales (abrir, quitar, limpiar los huérfanos).
+- Es el mismo código: solo cambian las dependencias con la actividad (`contentResolver`, `cacheDir`, `filesDir`, `packageName`, `runOnUiThread`, avisos, diálogos, crear y activar pestañas), que pasan por `AnfitrionControlLocales` (6 métodos más el aviso, que recibe del anfitrión común `comun`).
+- Las 17 llamadas desde `MainActivity` y desde los demás anfitriones (marcadores, Guardados, Privacidad…) pasan a `controlLocales.…`.
+- Comprobado: archivos equilibrados, ningún miembro movido queda citado en `MainActivity`, ningún miembro de `MainActivity` queda citado en el archivo nuevo, el anfitrión implementa todo su interfaz y `comun` se declara antes que él.
+- El Kotlin, sin compilar ni probar en el móvil. Por probar: abrir un .html desde el gestor de archivos («abrir con Optimo») con la copia temporal y con la guardada; abrir dos veces el mismo archivo (debe reconocer la copia idéntica); una aplicación web guardada y su marcador; quitar un marcador de archivo local; y que al reiniciar Optimo no quedan copias huérfanas.
+
+## 1.74.1 — Corrección de compilación
+
+- La extracción de la 1.74.0 dañó, al redirigir las llamadas a `controlLocales`, la declaración `override fun abrirMarcadorLocal(url)` del anfitrión de las páginas web (le puso el prefijo en el nombre) y dejó su cuerpo llamando a `this@MainActivity.abrirMarcadorLocal`, que ya no existe. Declaración y llamada corregidas: `override fun abrirMarcadorLocal(url: String) = controlLocales.abrirMarcadorLocal(url)`. Los otros tres errores del registro (`controlLocales` sin resolver, método que «no sobrescribe nada» y el problema de tipos recursivo) eran consecuencia de ese.
+- Comprobaciones nuevas en cada extracción: que ninguna declaración `override fun` lleve un nombre calificado, que todo `this@MainActivity.X` apunte a un miembro que exista y que los 21 objetos anfitrión cumplan su interfaz (sin métodos que falten ni sobren).
+
+## 1.75.0 — Copia de seguridad fuera de MainActivity
+
+- **`ControlCopia.kt`** reúne la copia de seguridad, que estaba en `MainActivity` (–103 líneas, de 4.229 a 4.126): el menú de exportar e importar, la confirmación de exportación, el selector de archivos, la escritura del JSON (marcadores, reglas de sitios y anuncios, y ajustes) y la lectura con validación y confirmación al importar.
+- Es el mismo código; sus dependencias pasan por `AnfitrionControlCopia` (lista de opciones y diálogo, más el aviso del anfitrión común `comun`). Los códigos de petición `REQ_EXPORTAR` y `REQ_IMPORTAR` pasan a `ControlCopia`, y `onActivityResult` (que debe seguir en la actividad) entrega el archivo elegido a `controlCopia.escribir(uri)` o `controlCopia.leer(uri)`.
+- Comprobado con la batería de verificación (archivos equilibrados, sin líneas sueltas, todo `this@MainActivity.X` existente, 22 objetos anfitrión completos, `comun` declarado antes de quien lo usa, ninguna clase sin resolver y ningún miembro de `MainActivity` citado en el archivo nuevo).
+- El Kotlin, sin compilar ni probar en el móvil. Por probar: exportar una copia y comprobar el archivo, importar esa copia (con la confirmación), e importar un archivo que no sea una copia (debe rechazarlo con un aviso).
+
+## 1.76.0 — Lectura y voz fuera de MainActivity, y la voz avisa cuando falla
+
+- **`ControlLectura.kt`** reúne el modo lectura y la lectura en voz alta (–108 líneas, de 4.126 a 4.018): abrir y cerrar la vista, los mensajes `optimo-lectura:…` de la consola, el lector de voz, «Probar la voz» y el acceso a los ajustes de voz de Android. Sale también `factor()`, que no se usaba (la de `PanelMultimedia` es la que cuenta). Su única dependencia de la actividad es avisar (`AnfitrionControlLectura`, sin métodos propios). `MainActivity` conserva solo la instancia (`controlLectura`, perezosa), y la suspensión de pestañas consulta `leyendoVozDe`.
+- **Voz que «no funciona»:** no se encontró una desconexión en el código (la consulta `TTS_SERVICE` del manifiesto sigue, el identificador `__optimoLectura` coincide, el 🔊 llega hasta el lector). Pero un fallo del motor al hablar (datos de voz sin descargar, voz que pide internet…) terminaba **en silencio**: el botón volvía a 🔊 sin más. Ahora `LectorVoz.onError(id, código)` avisa del motivo. Además se avisa si el volumen multimedia está a cero (la voz sale por ese volumen).
+- Sin cambios de comportamiento en lo demás. Comprobado con `pruebas/estatica/verificar.py` (23 anfitriones completos, sin clases sin resolver). El Kotlin, sin compilar ni probar en el móvil.
+- **Por probar:** 🔊 en una página en español y en otra en inglés; «Probar la voz» en Ajustes › Lectura y voz; con el volumen multimedia a cero (debe avisar); con el motor de voz desactivado o sin datos del idioma (debe avisar y no quedarse en ⏹); salir del modo lectura y cambiar de página mientras habla (debe callar).
+
+## 1.76.1 — El 🔊 del modo lectura vuelve a funcionar
+
+- **Causa (vista en un logcat):** con el agente de las herramientas de desarrollo activo («captura desde el inicio», o el panel abierto en esa página), `console.log` reenvía cada mensaje a la consola nativa con una marca delante (`\u2063clave\u2063…`, la que usa `esMensajeDelAgente` para no duplicar). `ClienteChromeWeb.onConsoleMessage` buscaba `optimo-lectura:` **al principio** del mensaje, así que con la marca puesta no coincidía: el 🔊 no llegaba a la app (y tampoco ✕ ni las preferencias de la vista). Antes de la 1.76.0 pasaba igual; el aviso de errores del motor no podía ayudar porque la orden nunca llegaba al lector.
+- **Arreglo:** se quita la marca (si la hay) antes de comparar. Un solo cambio, en `ClienteChromeWeb.kt`.
+- **Efectos secundarios que desaparecen:** al salir con ✕, `p.lectura` se quedaba en `true` (la pestaña no se suspendía y el primer «atrás» se gastaba en cerrar una vista ya cerrada), y los cambios de tamaño, fondo, letra e interlineado no se guardaban.
+- **Por probar:** con «captura desde el inicio» activada y desactivada: 🔊 lee y pasa a ⏹, ⏹ calla, ✕ cierra y «atrás» vuelve a ir a la página anterior, y A+/Aa/◐ se recuerdan al reabrir el modo lectura.
+
+## 1.77.0 — La voz marca lo que lee y se puede seguir desde otra palabra
+
+- **Palabra marcada:** mientras se lee en voz alta, el bloque que suena (título, párrafo, ítem…) se resalta suave y la **palabra** que dice el motor se marca encima (recuadro amarillo, sin tocar el texto de la vista). La vista se desplaza sola cuando el bloque o la palabra se salen de la pantalla. La palabra la da `onRangeStart` del motor de voz (API 26+, que es el mínimo de Optimo); si el motor no informa de palabras (algunos motores de fabricante), se marca solo el bloque.
+- **Tocar para seguir:** con la voz activa, tocar una palabra (o lo más cerca de ella) corta la lectura y continúa desde ahí. Los enlaces, los botones y la barra siguen funcionando igual. Con la voz parada, tocar no hace nada.
+- **Cómo está hecho:** `lectura.js` reparte el artículo en bloques y de cada uno saca un mapa «posición en el texto → nodo y carácter» (`mapaDe`); es la misma fuente para lo que se lee, para la palabra marcada y para la palabra tocada, así no se desfasan. `LectorVoz` lee por bloques (`leerBloques`), trocea los largos por frases conservando la posición de cada trozo, y mantiene encolados solo 6 trozos (antes se mandaba todo el texto de golpe). Cada lectura lleva un número de generación: las respuestas tardías del motor tras parar o saltar se ignoran. El toque llega como `optimo-lectura:ir:<bloque>:<posición>`, y solo se acepta si la voz de esa pestaña está activa.
+- **Arreglos de paso:** las citas con párrafos dentro y las listas anidadas ya no se leen dos veces (antes `blockquote` y su `p` sonaban los dos); un `<br>` separa palabras (antes «línea uno<br>línea dos» se leía «unolínea»); si el motor de voz no arrancaba, el siguiente intento se quedaba mudo para siempre (ahora se vuelve a crear).
+- **Prueba:** `pruebas/lectura/probar_voz.py` (Chromium con Playwright) comprueba bloques, marca de palabra, toque, desplazamiento y que no se lea nada dos veces: 16 comprobaciones OK. El Kotlin, sin compilar ni probar en el móvil.
+- **Por probar en el móvil:** que tu motor de voz envía palabras (se verá la marca moverse); tocar una palabra en medio de un párrafo largo y al principio de otro; tocar un enlace mientras lee (debe abrirlo); velocidad alta; saltar varias veces seguidas; salir con ✕ mientras lee; leer un artículo muy largo (centenares de párrafos).
+
+## 1.78.0 — Pausa y «seguir», lectura desde lo que se ve, y tablas
+
+- **Pausa y seguir:** el botón de voz ya no solo para. Tiene tres estados: 🔊 (parada), ⏸ (leyendo: pausa) y ▶ (en pausa: sigue **donde se dejó**, desde la palabra que sonaba). En pausa la marca de la palabra se conserva, y tocar otra palabra sigue desde ella. `LectorVoz.punto()` guarda bloque y posición de la última palabra que empezó el motor; `ControlLectura` lo guarda al pausar. Salir con ✕, cambiar de página o terminar el artículo vuelve a «parada».
+- **Empieza por lo que se ve:** al pulsar 🔊 la lectura arranca en el primer bloque visible y, si ese bloque empieza fuera de pantalla, en la primera palabra cuya línea se ve entera (`inicioVisible` en `lectura.js`). Sin desplazar sigue empezando por el título.
+- **Tablas:** las celdas (`td`, `th`) se leen y se marcan como cualquier otro bloque; antes una tabla sin párrafos dentro no sonaba.
+- **Prueba:** `pruebas/lectura/probar_voz.py` ya cubre estados del botón, pausa con marca conservada, toque en pausa, inicio con y sin desplazamiento y tablas (25 comprobaciones OK en Chromium). El Kotlin, sin compilar ni probar en el móvil.
+- **Por probar:** ⏸ y ▶ siguen exactamente donde estaba (también con velocidad alta); desplazar el artículo y pulsar 🔊 (debe empezar por lo visible); tocar una palabra en pausa (sigue desde ella, sin quedarse en ▶); cambiar de página en pausa; leer una tabla.
+- **Decisión:** la voz con la pantalla apagada y los controles en la notificación quedan fuera. `ServicioSegundoPlano` está pensado para el audio y vídeo de la página (sondea sus metadatos, pausa sus medios y se cierra solo tras ~60 s sin ellos); meter ahí la voz sin poder probarlo en el móvil arriesgaba romper lo que ya funciona. Pendiente de un servicio propio para la voz.
+- **Documentación:** `PENDIENTES-Optimo.md` se ha rehecho como lista de estado (por probar / pendiente / decidido no hacer / retirado por hecho), de 380 a 107 líneas y contrastada con el código; el diario por versiones se conserva en `docs/historial-pendientes.md`. De paso se vio que `ClienteWeb` y `ClienteChrome` ya no estaban en `MainActivity` (el diario aún los daba por pendientes).
+
+## 1.78.1 — Descargas blob: desde cualquier web, con confirmación
+
+- **Qué cambia:** antes, una web normal que guardaba un archivo generado en la propia página (`<a download href="blob:...">`, p. ej. «Descargar» de Google Colab) daba «Este tipo de descarga no es compatible». Ahora Optimo pregunta («Descargar archivo», con el sitio de origen y el nombre editable) y, si aceptas, lo guarda en Descargas.
+- **Cómo está hecho:** `AppLocal.GUION_WEB` se instala al inicio de cada documento (todos los marcos, también iframes) en pestañas normales, junto con el puente `optimoDescarga` (`ControlDescargas.instalarPuenteWeb`). El script recuerda los últimos blobs (hasta 128 MB, 60 s tras revocarlos) y, cuando la página pulsa un enlace `blob:`, avisa (`pedir`). Cuando el WebView entrega la descarga (`DownloadListener`), `descargarBlobWeb` busca ese aviso por URL (reintenta 4 veces cada 300 ms), pregunta con `confirmarDescarga` y responde `go` con un token de un solo uso **solo al marco que lo anunció**; ese marco pasa el blob a trozos (el mismo protocolo ini/dat/fin que las aplicaciones web locales).
+- **Seguridad:** nada se escribe sin que confirmes; un mensaje sin el token vigente se ignora; el aviso `pedir` solo guarda en memoria (máx. 8, 60 s). En pestañas privadas la descarga no se anota en la lista de Descargas.
+- **Por probar (el Kotlin no se ha compilado ni probado en dispositivo; el script sí, con Chromium):** Colab → `files.download(...)`; que salga la hoja de confirmación y se guarde en Descargas; que en una web cualquiera sin descargas blob: no cambie nada.
+- **Nota de la fusión:** esta versión se hizo sobre la 1.77.0, en paralelo a la 1.78.0 de la voz. Ver 1.79.0.
+
+## 1.79.0 — Fusión de la 1.78.0 (voz) y la 1.78.1 (descargas blob:)
+
+- Las dos versiones salían de la 1.77.0 y tocaban archivos distintos, así que se juntan sin conflictos: de la 1.78.1 entran `AppLocal.kt`, `ControlDescargas.kt` y los dos puntos de `MainActivity.kt` (el `DownloadListener` y la instalación del puente en pestañas normales); de la 1.78.0 se conservan `ControlLectura.kt`, `Lectura.kt` y `lectura.js` (pausa y seguir, lectura desde lo visible, tablas). Las dos versiones se llamaban «1.78.0» en `build.gradle`: la fusión pasa a **1.79.0** (versionCode 144).
+- **Prueba nueva** `pruebas/lectura/probar_descarga_web.py`: carga `GUION_WEB` (extraído de `AppLocal.kt`) en Chromium con un puente simulado y comprueba el aviso `pedir`, que no empieza nada sin `go`, la transferencia por trozos con token (texto exacto y 2 MB en 3 trozos), que un blob **ya revocado** se sigue pudiendo guardar, el `err` si el blob no existe y que `createObjectURL`/`revokeObjectURL` siguen funcionando. 9 comprobaciones OK.
+- Observación: pulsar un enlace con `a.click()` manda dos avisos `pedir` idénticos (los dispara el gancho de `click()` y el escuchador del documento); la app los junta por URL, así que es inofensivo.
+- Kotlin sin compilar ni probar en el móvil (solo `verificar.py` y las pruebas en Chromium).
+
+
+## 1.80.0 — Script propio por sitio
+
+- **Qué es:** en «Personalizar este sitio» hay una fila nueva, **Script propio** (🧩), junto a «CSS propio». Guarda un JavaScript por sitio (también vale en sus subdominios, igual que el CSS) que se ejecuta en cada visita. Pensado para lo que una regla de ocultar o de CSS no alcanza: cerrar un modal con su botón, quitarlo del DOM, esperar a que aparezca, retocar una página.
+- **Cuándo se ejecuta:** al terminar de leer la página (`DOMContentLoaded`); con `// @run-at document-start` en las primeras líneas, antes de que exista el `body`. Solo en la ventana principal (no en iframes), como `@noframes`. Respeta «Ver sin protección» del sitio. Se instala con `addDocumentStartJavaScript` por origen (como las reglas de ocultar y de CSS) y, si el WebView no lo soporta, al empezar la carga; una marca por script evita ejecutarlo dos veces cuando coinciden el origen del dominio y el de un subdominio.
+- **Mini `GM_*`:** `GM_addStyle`, `GM_getValue`, `GM_setValue`, `GM_deleteValue`, `GM_listValues`, `GM_log`, `GM_info`, el objeto `GM` con versiones en promesa y `unsafeWindow`. Los valores van en el `localStorage` del propio sitio con un prefijo. **No hay** `GM_xmlhttpRequest`, `@require` ni `@match`: a propósito, para que un script no tenga más red que la propia página (sobre todo, que no llegue a la red local). Los scripts de userscripts.org/Greasy Fork que solo tocan la página funcionan pegados; los que necesitan red o cabeceras de otros sitios, no.
+- **Probar sin guardar:** ejecuta el texto en la página abierta. Antes comprueba la sintaxis (un error de sintaxis no se puede capturar al ejecutar) y la muestra en un aviso. Los errores de ejecución salen en la consola de las herramientas de desarrollo y no rompen la página ni otros scripts.
+- **Dónde se ve:** «Reglas añadidas» (sección «Scripts propios», con «Quitar»), el buscador universal (entre los resultados de reglas), la insignia «Script propio» de la hoja del sitio y el contador de reglas. Entra en la copia de seguridad (`reglas.scripts`); al importar, el aviso cuenta los scripts y advierte de que se ejecutarán, y un sitio que ya tiene script propio no se pisa. Máximo 50 000 caracteres por sitio.
+- **Desde la consola de desarrollo:** el botón 💾 junto a ▶ guarda lo escrito (o, si está vacío, lo último ejecutado) como parte del script propio del sitio, igual que «Estilo rápido» guarda CSS: pide confirmación y lo **añade al final** del script existente, sin sustituirlo (`reglaDevTools`, modo `jsPropio`). Así se prueba en la consola y se guarda lo que funciona.
+- **Cómo está hecho:** `ReglaJs` y `fijarJsPropio`/`jsPropio`/`jsDe`/`jsPara` en `ReglasUsuario.kt` (el guardado pasa a usar `exportarJson()` en vez de repetir el JSON); plantilla `assets/anuncios/script_propio.js` (el código del usuario va dentro sin `eval`, así que una CSP estricta no lo impide); `MotorAnuncios.guionJs`/`probarJs`; editor en `CapasPagina.editarScript`; `MainActivity.editarJsSitio` y `AnfitrionSitio.editarJs`.
+- **Prueba nueva** `pruebas/scripts/probar_script_propio.py` (Chromium con Playwright): quitar un modal, arranque por defecto y con `@run-at`, sin duplicados, `GM_*` (persistencia al recargar, lista, borrado, estilo, promesas), errores aislados, `return` en lo alto, redefinir `GM_*`, no corre en iframes y la comprobación de sintaxis. 20 comprobaciones OK. El Kotlin, sin compilar ni probar en el móvil (`verificar.py` sin fallos nuevos; el aviso de `MutableList` en `MotorAnuncios.kt` ya estaba en la 1.79.0).
+- **Por probar:** ver «Script propio por sitio (1.80.0)» en `PENDIENTES-Optimo.md`.
+
+## 1.80.1 — Bloquear URL por sitio y Toque automático
+
+Para quitar avisos (el de «continuar con pausas de sincronización» de Songsterr) que un script no puede cerrar: la web solo acepta toques reales (`isTrusted`), y ni `click()`, ni eventos de toque o puntero fabricados, ni llamar a su `onClick` funcionan. Dos reglas por sitio, creables desde el panel de desarrollo y gestionadas en «Reglas de este sitio»:
+
+- **Bloquear URL.** Pestaña **Red** › tocar una petición › **Bloquear**. Propone un trozo de URL sin el sufijo con hash que cambia en cada versión de la web (`ConstraintsModal-lpai5NADDAqLGxNW.js` → `ConstraintsModal-`; `DevFormato.patronUrl`), editable. Se bloquea, en ese sitio y sus subdominios, toda petición cuya URL (completa, sin distinguir mayúsculas) contenga ese texto: respuesta vacía con CORS, como el resto de bloqueos, y sale como bloqueada en Red. Gana a las excepciones de dominio, vale aunque el bloqueo de anuncios esté desactivado y no actúa con «Ver sin protección». Cada regla tiene interruptor (pausar sin borrar) porque bloquear un archivo que la web necesita puede romperla. `ReglaUrl` en `ReglasUsuario.kt`; se comprueba en `ClienteWebPagina.shouldInterceptRequest` y en `MotorAnuncios.interceptar` (apps instaladas).
+- **Toque automático.** Pestaña **Elementos** › seleccionar el elemento › Editar › **👆 Tocar automáticamente en este sitio…**: por texto visible (por defecto; no cambia con las versiones) o por selector estable. Cuando el elemento aparece, **Optimo lo toca como un dedo**: `ToqueAuto.kt` lo busca con `evaluateJavascript` (solo lectura; la página no ve la regla ni puede provocar el toque), convierte el punto a píxeles de la vista con el tamaño de la parte visible de la página (`visualViewport`, así vale con zoom y en escritorio) y manda un `MotionEvent` DOWN/UP (`SOURCE_TOUCHSCREEN`) al WebView. Solo toca elementos visibles y que no estén tapados por otra capa (`elementFromPoint`), el más interior si el texto está en varios anidados, y la parte que se ve si el elemento se sale por un lado de la pantalla. Un toque que no lo cierra se repite hasta 3 veces (cada 2,5 s); cuando el elemento desaparece y vuelve a salir, empieza de nuevo. Sondea una vez por segundo solo con la app en primer plano y reglas para el sitio de la pestaña activa; sin reglas no hace nada. Aviso «Toque automático» al tocar. Plantilla de búsqueda: `assets/anuncios/toque_auto.js`.
+- **Dónde se ven:** «Reglas añadidas» (secciones «URL bloqueadas» y «Toques automáticos»), buscador universal, insignias de «Personalizar este sitio». Entran en la copia de seguridad (`reglas.urls`, `reglas.toques`); al importar, el aviso cuenta los toques.
+- **Pruebas:** `pruebas/scripts/probar_toque_auto.py` (Chromium): búsqueda por texto/selector/aria-label/value, el más interior, ocultos, tapados por una capa, fuera de pantalla, selectores inválidos, y que un toque real (`touchscreen.tap`) en el punto devuelto cierra un aviso que ignora los clics simulados; más el patrón sugerido de «Bloquear URL» (réplica en Python). El Kotlin (`ToqueAuto.kt`, conversión de coordenadas, `MotionEvent`) no se ha podido compilar ni probar en el móvil.
+- **Por probar en el móvil:** ver «Bloquear URL y toque automático (1.80.1)» en `PENDIENTES-Optimo.md`.
+
+## 1.80.2 — Toque automático más rápido y con aviso opcional
+
+- **Más rápido:** con «Toque automático rápido» (Menú › General, activado por defecto) la app mira 4 veces por segundo (250 ms) en lugar de 1, y un toque fallido se repite a los 1,5 s en lugar de a los 2,5 s. Sigue sin hacer nada si el sitio no tiene reglas de toque o la app no está en primer plano.
+- **Aviso opcional:** «Toque automático: mostrar aviso» (Menú › General) apaga el mensaje que sale cada vez que se toca.
+- **Bloquear URL, diagnóstico:** en el detalle de una petición de la pestaña Red que no salió bloqueada, si una regla «Bloquear URL» encaja con su dirección, lo dice y explica las dos causas posibles (regla posterior a la carga, o la web la sirve desde caché/service worker).
+
+## 1.80.3 — Toque automático: respeta la pausa y se puede pausar por regla
+
+- Con el bloqueo pausado en el sitio («Ver sin protección» o pausa temporal) el toque automático no toca nada, igual que las reglas de URL bloqueada.
+- Cada regla de toque tiene su interruptor en «Reglas de este sitio» para pausarla sin quitarla (como las de URL). El estado se guarda en la copia de seguridad (`activa`; las copias antiguas cuentan como activas).
+
+## 1.80.4 — Ajustes del toque automático en Aspecto
+
+- «Mostrar aviso al tocar» y el intervalo de búsqueda salen de Menú › General y pasan a **Aspecto › Interfaz de Optimo › Toque automático**.
+- El intervalo es ahora un deslizador de 100 a 2000 ms (de 50 en 50, por defecto 250 ms) en vez del interruptor «rápido»; sirve para encontrar el valor óptimo entre rapidez y batería.
+
+## 1.81.0 — Compartir las reglas de un sitio, más accesos rápidos y escritorio recordable
+
+- **Compartir e importar las reglas de un solo sitio** (en «Reglas de este sitio»; la importación también en «Reglas añadidas»). «Compartir reglas de este sitio» guarda un archivo `optimo-sitio-<sitio>.json` (con el selector de archivos del sistema; se envía luego desde el gestor de archivos) con lo guardado para ese sitio exacto: elementos ocultos, estilos, scripts propios, URL bloqueadas, toques automáticos, dominios permitidos y los ajustes propios del sitio (escritorio, oscuro, emergentes, cookies de terceros, imágenes, no suspender, tamaño del texto y técnicas de bloqueo). No lleva marcadores, historial, cookies, los dominios bloqueados generales ni la pausa del bloqueo (caduca).
+- **Importar** (`ControlCopia.leerSitio`, también desde «Copia de seguridad › Importar», que reconoce el formato): valida el archivo, enseña un resumen con aviso de scripts y toques, y pide confirmación. Solo aplica al sitio que declara el archivo; las reglas de otros sitios, los dominios bloqueados y las excepciones generales se descartan (`ReglasUsuario.filtrarSitio`). Añade sin pisar: lo que el sitio ya tenga decidido en este móvil (un grupo de ajustes, el tamaño del texto, una técnica, el CSS propio o el script propio) no se cambia. Máx. 1 MB.
+- **Accesos rápidos del menú:** nuevos Personalizar, Desarrollo, Escritorio, Oscurecer, Protección, Imágenes, Guardar, Rastrear, Reabrir, Compartir reglas y Copia (la lista sigue en máximo 8 y los de por defecto no cambian). Escritorio y Oscurecer cierran el menú al pulsarlos para ver el efecto.
+- **Escritorio recordable:** al alternar escritorio/móvil desde el menú o la barra (vale solo para esa pestaña) sale un aviso «Recordar en <sitio>» que lo fija para el sitio (como «Personalizar este sitio › Versión de escritorio»). No sale en pestañas privadas.
+- **Por probar en el móvil:** ver «Compartir reglas de un sitio (1.81.0)» en `PENDIENTES-Optimo.md`.
+
+## 1.81.1 — Modo «Claro» por sitio (experimental)
+
+- **Personalizar este sitio › Modo oscuro** tiene una cuarta opción, **Claro** (`Auto · Siempre · Nunca · Claro`): pide a la web su versión clara aunque el sistema esté en oscuro. Hasta ahora «Nunca» solo impedía oscurecer; las webs con tema oscuro propio (Google…) se ponían oscuras igualmente porque el WebView informa `prefers-color-scheme` según el tema de la app.
+- **Cómo:** el WebView lee el tema de su contexto al crearse, así que el de un sitio en «Claro» se crea con un `ContextThemeWrapper` de tema claro (`R.style.TemaWebClaro`, en `res/values/themes.xml`). El tema es de la pestaña (`Pestana.temaClaro`).
+- **Cambios de tema en una pestaña:** desde el panel, «Recargar» recrea el WebView si hace falta. Al navegar en la misma pestaña a un sitio que quiere otro tema (o saliendo de uno «Claro»), sale un aviso «Aplicar» / «Volver» (uno por sitio y pestaña) que recrea la pestaña y recarga su página. Una pestaña nueva con ese sitio ya sale bien.
+- Se guarda como el resto de ajustes por sitio (`oscuro_claro`): entra en la copia de seguridad, en «Compartir reglas de este sitio» y en «Restablecer ajustes de este sitio».
+- Experimental: es una técnica no documentada (la guía de Android dice que `prefers-color-scheme` sale de `isLightTheme`). **Por probar:** ver «Modo claro por sitio (1.81.1)» en `PENDIENTES-Optimo.md`.
+
+## 1.81.2 — Modo «Claro» también global, y arreglo del botón «Oscuro»
+
+- **Aspecto › Visibilidad › Páginas web:** el interruptor «Oscurecer páginas web» pasa a un selector `Normal · Oscurecer · Claro` (`Ajustes.modoPaginas`; «Oscurecer» conserva la clave `oscuro` y «Claro» usa `paginas_claro`, que entra en la copia de seguridad). La regla de un sitio (`Auto · Siempre · Nunca · Claro`) manda sobre el ajuste general.
+- Al cambiar el modo (global o de sitio), las pestañas abiertas que no coinciden ofrecen recrearse con el aviso «Aplicar»/«Volver», una vez por sitio y pestaña: al cambiar a la pestaña (`activar`), al navegar y al cambiar el ajuste en la pestaña activa.
+- El acceso rápido «Oscurecer» alterna `Normal`/`Oscurecer` (desde «Claro» pasa a «Oscurecer») y avisa del estado con un mensaje.
+- **Arreglo (1.81.1):** el botón «Oscuro: …» de Aspecto › Esta página recorría solo 3 modos y, con un sitio en «Claro», podía fallar al leer el nombre. Ahora recorre los 4 (`auto · siempre · nunca · claro`).
+- **Por probar:** ver «Modo claro (1.81.1 – 1.81.2)» en `PENDIENTES-Optimo.md`.
+
+## 1.82.0 — «Mantener activa» por sitio
+
+Para que una pestaña (p. ej. un cuaderno de Colab con una celda en marcha) siga funcionando con la pantalla bloqueada o mientras usas otra pestaña.
+
+- **Dónde se activa:** Menú › Esta página › «Mantener activa con la pantalla bloqueada», y en el panel del candado de la barra («🔴 Mantener activa…»). Vale para el sitio (y subdominios) y se guarda; también va en la copia de seguridad.
+- **Candado rojo:** mientras la pestaña actual se mantiene activa, el icono del candado lleva fondo rojo.
+- **Qué hace:** el WebView de esas pestañas no se oculta al bloquear la pantalla ni al cambiar de pestaña (queda debajo de la nueva, sin pausarse), no se suspenden por inactividad, y al salir de Optimo arranca `ServicioPestanasActivas` (servicio en primer plano de uso especial, CPU y Wi-Fi despiertos, notificación «N pestañas activas» con botón **Parar**).
+- **Tope:** 3 pestañas a la vez (la actual primero). Si el sitio tiene más abiertas, las demás se comportan como siempre y se avisa al activarlo.
+- **Parar:** el botón de la notificación quita la opción en los sitios de las pestañas activas. Al volver a Optimo la notificación desaparece.
+- **No hace:** evitar que el sitio desconecte por inactividad en sus servidores (Colab), ni que Android cierre la app si falta memoria. No funciona en pestañas privadas, aplicaciones web locales ni páginas guardadas.
+- Manifiesto: permiso `FOREGROUND_SERVICE_SPECIAL_USE` y servicio `specialUse` con su descripción.
+
+## 1.82.1 — Duración de «Mantener activa»
+
+- **Aspecto › Interfaz de Optimo › Mantener activa:** deslizador con la duración tras salir de Optimo o bloquear la pantalla: 5, 10, 15, 30 min, 1, 2, 4, 8, 12 h o **Indefinido**. Por defecto 2 h.
+- Al agotarse, el servicio se cierra solo, la notificación desaparece y las pestañas vuelven a ocultarse con normalidad. Al volver a Optimo se cuenta de nuevo desde la siguiente salida.
+- Con «Indefinido» el bloqueo de CPU no tiene tope; solo se para con el botón «Parar» de la notificación o al volver a Optimo.
+
+## 1.82.2 — Herramientas de desarrollo: altura ajustable y un solo flujo para ocultar y estilos
+
+- **Altura del panel:** un tirador encima de la barra de pestañas se arrastra para dar al panel la altura que quieras (se recuerda, una para el modo sencillo y otra para el profesional). Un toque alterna entre tu altura y la grande. **Minimizado:** el botón ▾/▴ o arrastrar el tirador hasta abajo deja solo la barra de pestañas; la consola y la red siguen registrando.
+- **Un único generador de selectores** (`assets/comun/selector_estable.js`) para «Personalizar este sitio» y para el inspector: el mismo elemento da el mismo selector en los dos.
+- **«Ocultar siempre» con un solo flujo** en Personalizar y en las herramientas (👁 Ocultar siempre en este sitio…): se guarda al momento con aviso «Deshacer»; solo pregunta si el selector coincide con varios elementos.
+- **«CSS propio de este sitio…»** en las herramientas abre el mismo editor que Personalizar (parte de tu CSS guardado, con «Probar sin guardar», «Guardar» y «Borrar»). Antes «Inyectar CSS» podía pisar el CSS propio guardado.
+
+## 1.82.3 — Estilo rápido con las propiedades reales del elemento
+
+- **Propiedades de este elemento:** el Estilo rápido empieza con la lista de propiedades CSS que el elemento tiene de verdad (style en línea y reglas de la página, con su valor calculado). Cada una se cambia tocando el valor: selector de color con paleta y campo libre, lista de opciones para las de valores fijos (display, position, overflow…) o texto; las medidas en px tienen −/＋.
+- **＋ Propiedad:** catálogo por grupos (texto, tamaño y espacio, fondo y efectos, borde, posición, flex y rejilla, otros) que parte del valor actual, o cualquier otra propiedad escrita a mano. **Atributos HTML…** abre el editor de atributos.
+- **Atajos** (los de «Cambiar su apariencia» de Personalizar, también los que afectan a los hijos, como «Fondo oscuro, texto claro») y «Escribir CSS…», ahora dentro del Estilo rápido: se ven en vivo y se guardan junto con el resto en una sola regla.
+- **Personalizar › Cambiar su apariencia…** abre este mismo Estilo rápido sobre el elemento elegido: un único editor de estilos. Lo que se ve en vivo lleva `!important`, igual que lo que se guarda.
+
+## 1.82.4 — Redimensionar y mover elementos con asas
+
+- **↔ Redimensionar elemento** (dentro del Estilo rápido): dibuja asas naranjas sobre el elemento en la página. Las esquinas y los lados cambian el tamaño, el ✥ del centro lo mueve; con el dedo no se desplaza la página. Las asas se quedan dentro de la pantalla aunque el elemento sea más grande.
+- **Los hijos respetan el cambio.** Modo **Reflujo**: se fija `width`/`height` (con `box-sizing:border-box`, sin que un mínimo o máximo de la página lo impida, y con `flex:none` si el padre es flex) y los descendientes se adaptan al nuevo ancho (`max-width:100%` en hijos, imágenes y vídeos con su proporción); los hijos con `position:absolute` se miden contra esta caja. Modo **Escalar**: se escala el elemento entero con todo lo que lleva dentro. Mover usa `translate`, que arrastra a todos los descendientes. «Los hijos se adaptan» se puede desactivar.
+- **Opciones:** mantener proporción; qué hacer si el contenido no cabe (visible, recortar, desplazamiento); ajuste fino con botones (paso de 1, 4 o 16 px) y medida en vivo.
+- Todo se ve en vivo, se deshace con ↶ y se guarda como una sola regla del sitio con 💾 (tamaños en px).
+
+## 1.82.5 — Estilo rápido: pasos, ámbito, imán, porcentaje y copiar/pegar
+
+- **Deshacer y rehacer por pasos** (↶ ↷ en la cabecera del Estilo rápido y de Redimensionar): cada ajuste, cada atajo y cada arrastre de asa es un paso. «Quitar todos los cambios» sigue existiendo y también se puede deshacer con ↶. Al guardar con 💾 el historial del elemento empieza de nuevo.
+- **Aplicar a «todos los parecidos» o «solo este»:** cuando el selector coincide con varios elementos, el Estilo rápido ofrece las dos opciones. Con «todos» el cambio se ve ya en todos los que se guardarán; con «solo este» se guarda con un selector único.
+- **Imán a bordes** al arrastrar con las asas: se pega al borde y al centro de la pantalla, del contenedor y de los hermanos, solo a menos de 6 px, con una guía azul. Se puede desactivar con «Imán a bordes» (no actúa con «Mantener proporción»).
+- **Ancho en porcentaje:** «Guardar el ancho en: % del contenedor» guarda el ancho relativo al contenedor (si el contenedor no lo admite, por ejemplo una rejilla, se queda en px). El alto siempre va en px.
+- **Copiar y pegar estilo** entre elementos: colores, fondo, letra, bordes, esquinas, relleno, sombras y atajos; «Pegar con tamaño» copia también el ancho y el alto. Lo copiado se conserva al cambiar de elemento y de página, y pegar se deshace de una vez.
+
+
+## 1.83.0 — Varios scripts por sitio, cabecera de userscript, importar .user.js y toque por aviso
+
+- **Varios scripts por sitio:** cada script tiene nombre e interruptor propio (Menú › Esta página › Scripts, y en el panel del candado). Cada uno se inyecta por separado: un error de sintaxis en uno no impide que funcionen los demás. Los scripts de la versión anterior se migran solos; 💾 de la consola guarda en el script «Consola».
+- **Cabecera de userscript:** se entienden `@name`, `@match`, `@include`, `@exclude` y `@run-at` (`document-start`, `document-body`, `document-end`/`idle`). Se comparan con la dirección sin `#fragmento`, también en páginas que cambian de URL sin recargar. «Probar» ignora los patrones. API mínima: `GM_addStyle`, `GM_getValue/setValue/deleteValue/listValues`, `GM_log`, `GM_info`, `GM.*` y `unsafeWindow`; el resto (`GM_xmlhttpRequest`, `@require`, etc.) avisa de que no está disponible.
+- **Importar `.user.js`** desde el móvil: se muestra una revisión (nombre, sitios, cuándo se ejecuta, avisos y el código) antes de instalar. Un script global se instala solo en el sitio actual.
+- **Toque automático por aviso:** la página avisa de que cambió algo (MutationObserver, transiciones, carga) y la app vuelve a buscar el elemento por su cuenta. Ajuste en Aspecto › Toque automático: «Aviso de la página», «Consulta» (el intervalo de siempre) o «Ambos» (por defecto, aviso + consulta de 1 s).
+- Pruebas: `probar_script_propio.py` y `probar_toque_auto.py` ampliados.
+
+## 1.83.1 — Arreglo de compilación
+
+- Error de Kotlin «Type checking has run into a recursive problem» en `MainActivity`: `anfitrionScripts` e `importarScript` se usaban entre sí sin tipo declarado. Ahora llevan el tipo explícito.
+
+## 1.84.0 — Pestaña «Script» en las herramientas de desarrollo
+
+- **Pestaña «Script»** (entre Red y Almacén; no sale en el modo sencillo). Código nuevo en `VistaScripts.kt`, sin tocar el agente.
+- **Tus scripts en el sitio:** lista con estado, tamaño y páginas de cada uno, botón Pausar/Activar y «＋ / Editar mis scripts» (la misma lista de Esta página: crear, probar, guardar, borrar, importar `.user.js`).
+- **Scripts que carga la página:** los de archivo (de `document.scripts` y los que se añadieron y retiraron solos, vía recursos ya cargados), con su dominio, si son del propio sitio o de otro dominio (en ámbar) y marcas async/defer/módulo. Pulsar copia la URL. «Bloquear» abre el mismo diálogo de la pestaña Red; si ya hay regla, muestra «⛔ Regla…» y «Quitar regla». Los scripts escritos en la propia página solo se cuentan (no se pueden bloquear por separado).
+- Solo lee la página: no descarga nada. Ver código, Copiar y Dar formato llegan en la Entrega 3.
+- Prueba nueva: `pruebas/scripts/probar_lista_scripts.py`.
+
+## 1.85.0 — Ver código, Copiar y Dar formato (pestaña «Script»)
+
+- En la pestaña «Script», tocar un script (de archivo o escrito en la página) abre un **visor de código** a pantalla completa (← o Atrás para salir). Pulsación larga en un script de archivo = copiar su URL.
+- **Origen del código:** los de archivo los descarga Optimo (`CodigoScript.bajar`) sin cookies, siguiendo hasta 3 redirecciones y con la comprobación de red local `RedSegura.permitido`; los escritos en la página se leen de la propia página. Nada se envía a la página.
+- **Tope de 2 MB:** si pesa más, no se carga: se dice cuánto ocupa y «Descargar» lo guarda en Descargas con el gestor del sistema (en streaming, sin pasar por Optimo).
+- **Copiar:** hasta 500 KB copia todo; por encima copia solo la parte visible y lo avisa (límite del portapapeles de Android).
+- **Dar formato / Ver original:** hasta 500 KB. Lo hace `assets/devtools/formatear.js` en un WebView vacío, sin red y sin acceso a archivos, que solo trocea el texto (nunca ejecuta el código). No cambia lo que hace el código, solo espacios y saltos de línea; es un formato aproximado, pensado para leer.
+- Se muestra por partes de ~30 000 caracteres (◀ ▶) para que un texto grande no bloquee la pantalla.
+- Código nuevo: `CodigoScript.kt` (descarga, tamaños, partes, `FormateadorJs`) y el visor en `VistaScripts.kt`.
+- Prueba nueva: `node pruebas/scripts/probar_formatear.js` (967 JS reales: el resultado compila y conserva exactamente los mismos símbolos).
+
+## 1.85.1 — El canal del toque por aviso ya no se ofrece a todas las webs
+
+- Revisión de seguridad de las versiones 1.80–1.85. Fallo encontrado en la 1.83.0: el canal `__optimoToque` (aviso de la página a la app) se registraba con origen «*», lo que lo dejaba visible en **todas** las webs: cualquiera podía detectar que se usa Optimo (justo lo que se quitó al eliminar X-Requested-With) y mandar avisos.
+- Ahora el canal solo se registra con los orígenes de los sitios que tienen reglas de toque; en el resto de webs no existe ningún objeto. Si después se añade una regla en otro sitio, en las pestañas ya abiertas el toque se hace por consulta (1 s) aunque el método sea «Aviso»; las pestañas nuevas ya incluyen el sitio.
+
+## 1.85.2 — Webs con Prototype.js ya no cierran la app desde las herramientas de desarrollo
+
+- **Fallo (ya existía):** en webs que cargan Prototype.js (p. ej. thepiratebay) `Array.prototype.toJSON` devuelve un texto, así que cada lista dentro de un `JSON.stringify` llegaba a la app como un texto con comillas; `sondearRed` hacía `getJSONArray("e")` y la app se cerraba con `JSONException`. Una web podía por tanto cerrar Optimo con el panel de Red abierto.
+- **Agente:** `agente.js` usa su propio `JSON.stringify` que quita `Array.prototype.toJSON` solo mientras convierte y lo restituye.
+- **App:** `sondearRed` lee la lista aunque llegue como texto; `AgenteDev.llamar` ignora (en vez de cerrar la app) una respuesta mal formada.
+- **Pestaña Script:** la lista se arma a mano para que tampoco falle en esas webs.
+- Prueba nueva: `pruebas/scripts/probar_agente_prototype.py`.
+
+## 1.85.3 — Borrar cookies sitio por sitio ahora quita también las de Google (__Secure-/__Host-)
+
+- **Fallo (ya existía):** con sitios «conservados» el borrado global («Borrar cookies y datos de todos los sitios») va sitio por sitio, y `LimpiezaDatos.borrarCookie` caducaba cada cookie con `setCookie(... Max-Age=0; Path=/…)` **sin el atributo `Secure`**. Chromium rechaza (también para caducar) las cookies con prefijo `__Secure-` y `__Host-` si no llevan `Secure`, que son casi todas las de `accounts.google.com`. El aviso decía «borrados» y las cookies seguían (capturas del usuario: accounts.google.com seguía con 12 cookies), con la sesión de Google a medias, lo que provoca el bucle `ERR_TOO_MANY_REDIRECTS` en ServiceLogin.
+- **Arreglo:** se prueban las variantes con y sin `Secure`, y `Expires` en el pasado además de `Max-Age=0`. Sirve también para «Borrar cookies» de un solo sitio.
+- **Aviso honesto:** `borrarCookiesYAlmacenamiento` devuelve cuántas cookies de sitios no conservados siguen ahí; si quedan, el aviso lo dice en vez de «borrados».
+
+## 1.88.3 — El contador de pestañas de la barra coincide con el gestor
+
+- El botón de pestañas de la barra contaba también la entrada permanente «Nueva pestaña» (inicio no privado) y marcaba una más que el gestor. Ahora usa el mismo criterio que «Pestañas · N».
+
+## 1.88.2 — Gestor de pestañas: los contadores de los filtros coinciden con la lista
+
+- Los números de los chips (Todas, Sonando, Dormidas, Privadas, Duplicadas) se calculaban con criterios distintos a los del filtro y contaban la entrada «Nueva pestaña», que la lista no muestra: «Todas» salía con una de más y «Duplicadas» contaba solo las que sobran en vez de todas las repetidas que enseña la lista. Ahora cada número se cuenta con la misma función del filtro (`cumpleFiltro`) y sin «Nueva pestaña».
+
+## 1.88.1 — Texto de ayuda del editor de scripts al día
+
+- La nota del editor decía «Sin red (no hay GM_xmlhttpRequest ni @require)», de la versión 1.80. Ahora lista lo que hay: cabecera, @require/@resource/@connect/@grant y las funciones GM disponibles. Sin cambios de comportamiento.
+
+## 1.88.0 — Gestor de userscripts: pestañas, avisos, portapapeles, descargas y recursos
+
+- **`GM_openInTab`:** abre una dirección (http/https) en pestaña nueva, en primer plano o en segundo plano (`active:false` o `true` como segundo parámetro), con la misma privacidad que la pestaña del script. Solo funciona justo después de un toque tuyo en la página (`navigator.userActivation`); máximo 3 cada 10 s; sin red local; sale un aviso «Un script abrió una pestaña».
+- **`GM_notification`:** un aviso breve (toast con el nombre del script, título y texto); máximo 5 por minuto. `ondone` se llama al mostrarlo; `onclick` y las notificaciones del sistema no existen.
+- **`GM_setClipboard`:** copia un texto (hasta 100 KB) tras un toque tuyo; máximo 5 por minuto y aviso ««script» copió un texto».
+- **`GM_download`:** solo desde dominios de `@connect`, sin red local, máximo 3 por minuto; usa las descargas normales de Optimo (respeta «Confirmar antes de descargar»). Limitación: se comprueba la dirección inicial; las redirecciones y el DNS los resuelve el gestor de descargas del sistema, no `ClienteSeguro`.
+- **`@resource nombre dirección` + `GM_getResourceText/URL` (y `GM.getResourceText/Url`):** se descargan una vez junto a los `@require` (hasta 10 por script, 1 MB cada uno, mismo almacén y limpieza) y se entregan al script. Solo texto (CSS, JSON, SVG, JS, HTML); `GM_getResourceURL` devuelve una URL `data:`. Las imágenes binarias no valen.
+- **Mismo canal y misma protección que la red** (`RedScripts.operacion`): cada acción exige su `@grant`, el testigo del script y límite de ritmo, y el canal solo se abre en los sitios con un script que pida alguna de estas funciones. La revisión al instalar avisa de lo que el script podrá hacer.
+- **Fuera:** `GM_addValueChangeListener` y similares entre pestañas.
+- **Pruebas:** `probar_script_propio.py` con las acciones, el gesto del usuario y los recursos; `verificar.py`. Kotlin sin compilar.
+
+## 1.87.0 — Gestor de userscripts completo: menús, @require, actualizaciones a mano y red con permisos
+
+- **Comandos de menú (`GM_registerMenuCommand`):** el script los registra y aparecen como botones «▶ nombre» bajo el script en la pestaña Script; al tocarlos la app le pide a la página que lo ejecute. Nada viaja de la página a la app. `GM_unregisterMenuCommand` los quita.
+- **`@require`:** hasta 5 librerías por script (máx. 1 MB). Se descargan una vez al guardar o importar (`LibreriasScripts.kt`, sin cookies, por `ClienteSeguro`, nunca a red local), se guardan en `filesDir/requires` y se ejecutan antes del script, cada una en su `try`. Si la dirección lleva `#sha256=…` se comprueba. Si una falta, el script corre igual y la consola avisa. Se borran las que ya no usa ningún script. La revisión de instalación lista de dónde vienen.
+- **Actualizar a mano (`ActualizarScript.kt`, `DiffTexto.kt`):** en el editor, «🔄 Buscar actualización» (si hay `@downloadURL`/`@updateURL`; un `.meta.js` se cambia por su `.user.js`). Enseña versión, líneas añadidas/quitadas, avisos si cambian dominios de red, librerías o páginas, y las líneas que cambian. Solo se sustituye si aceptas; Optimo nunca actualiza por su cuenta.
+- **`GM_xmlhttpRequest` / `GM.xmlHttpRequest` con permisos (`RedScripts.kt`):** el script debe declarar `@grant GM_xmlhttpRequest` y `@connect dominio` (se avisa al instalar de a qué dominios podrá pedir datos). Solo esos dominios y subdominios; `@connect *`, IPs y nombres sin punto no valen (`self` = el sitio de la página). Nunca a la red local (`RedSegura` + `ClienteSeguro`), **sin cookies ni tu sesión**, solo GET/POST/HEAD, cuerpo ≤ 200 KB, respuesta ≤ 2 MB y de texto (text/json), 30 s, 4 a la vez; cada redirección se vuelve a comprobar contra `@connect`.
+- **Cómo se protege el canal:** el puente `__optimoXhr` solo se registra en los sitios con un script que pide red y declara `@connect` (nunca «*»), y la plantilla lo recoge en un objeto congelado y oculto y lo borra de `window`. Cada petición lleva un testigo derivado del código del script y de un secreto que solo vive en esa ejecución de la app: la web no lo conoce, así que no puede usar el canal ni espiar las respuestas.
+- **Límites conocidos:** el canal se registra una vez por pestaña (webkit 1.11 no deja ampliarlo): si añades red a un sitio nuevo en una pestaña que ya tenía el canal, abre una pestaña nueva. `@connect` se lee de la cabecera guardada: editar el script a mano para añadir dominios es una decisión tuya. Sin `GM_download`, `GM_openInTab`, `GM_notification`, `GM_setClipboard` ni `@resource`.
+- **Pruebas:** `probar_script_propio.py` (menús, canal de red simulado, testigo, puente congelado, tipos no admitidos, @require) y `verificar.py`. El Kotlin no se ha compilado.
+
+## 1.86.0 — Scripts: diagnóstico, instalar más cómodo y asistente de recetas
+
+- **Diagnóstico (pestaña Script):** cada script tuyo dice qué pasó en la página abierta: «✓ Se ejecutó», «⚠ Error: …», «No encaja con esta página (@match/@exclude)», «No se cargó» u «Omitido». El estado lo deja la plantilla (`script_propio.js`) en `window[Symbol.for('optimo.scripts')]` (no enumerable) y la pestaña lo lee con una expresión que no depende de `JSON.stringify` de objetos (Prototype.js). Cada guion lleva `//# sourceURL=optimo-script/<nombre>.user.js`, así los errores señalan al script. **«Sin scripts»** recarga una vez sin ejecutar los tuyos (marca de 8 s en `sessionStorage`; «Probar» la ignora).
+- **Instalar más cómodo:** tocar un enlace a un `.user.js` (Greasy Fork, GitHub…) ya no lo abre como texto: se lee con `CodigoScript.bajar` (sin cookies, `ClienteSeguro`), se muestra para revisarlo y se instala. Si pide todas las páginas, pregunta en qué sitio (no el de la web de scripts). **Todos mis scripts** (`TodosScripts.kt`): lista de todos los sitios con buscador, interruptor y editar. **Exportar** un script como `.user.js` desde el editor (selector de archivos del sistema; si no lleva cabecera se le añade una).
+- **Asistente de recetas (`AsistenteScripts.kt`, plantillas en `assets/anuncios/recetas/`):** tocar cuando aparezca, ocultar, quitar del todo, cambiar texto, cambiar atributo, repetir un toque cada X segundos y rellenar un campo. Se rellenan unos datos, se puede probar, ver el código y guardar: crea un script normal del sitio. Entradas: botón 🪄 en la lista de scripts y «🪄 Crear un script con este elemento…» en Elementos › Editar (trae el selector y el texto). Límites: máximos de toques/repeticiones, observadores con retardo de 150–200 ms, el repetido solo corre con la pestaña visible.
+- **Pruebas:** `probar_script_propio.py` (estado, sin scripts, duplicados), `probar_recetas.py` (cada receta en Chromium), `verificar.py`.
+- **Sin compilar en el entorno de trabajo:** por probar en el móvil (ver PENDIENTES).
+
+## 1.85.10 — DNS rebinding cerrado en las descargas de Optimo (`ClienteSeguro`)
+
+- **Hueco:** `RedSegura.permitido` comprobaba el nombre y la conexión volvía a resolverlo; un DNS malicioso podía responder una IP pública al comprobar y una privada (router, NAS, el móvil) al conectar.
+- **Arreglo (`ClienteSeguro.kt`, sin dependencias nuevas):** https mira la IP del socket ya conectado, antes de enviar la petición, y lo cierra si es privada y el sitio de partida no lo es; http resuelve una vez, valida y conecta a esa IP con la cabecera `Host` del sitio. Prefiere IPv4 en http.
+- **Dónde:** rastreador, miniaturas de enlaces, consulta de tamaños, PWA, carátulas del servicio en segundo plano, scripts externos y flujos de vídeo. No cambia ninguna otra lógica: solo la línea que abre la conexión.
+- **Sin cubrir:** `Listas.kt` y `VisorArchivos.kt` (nunca pasaron por `RedSegura`) y el tráfico de las páginas en el WebView.
+- **Pendiente de probar en el móvil:** depende de que Android llame a `createSocket(Socket, …)` con el socket ya conectado (https) y de que `HttpURLConnection` acepte la cabecera `Host` (http).
+
+## 1.85.9 — Rastreo: «Pausar» detiene el reloj al instante
+
+- **Fallo (visto en el móvil con la 1.85.8):** al pausar, el reloj seguía hasta que el hilo llegaba al bucle de espera (tras acabar la descarga en curso), porque el tiempo en pausa solo se descontaba allí.
+- **Arreglo (`Rastreador.kt`):** `pausar()` anota el instante y `reanudar()` suma lo pausado; `transcurrido()` descuenta también la pausa en curso. El tope de minutos y el tiempo del progreso usan `transcurrido()` (se quita `t0`), así que la pausa no gasta tiempo en ningún caso. El hilo solo espera (`esperarPausa`), sin contar nada.
+
+## 1.85.8 — Rastreo: siempre hay salida (Descartar, Terminar y Pausar ya no se quedan colgados)
+
+- **Fallo (visto en el móvil con la 1.85.6):** «Pausar» cambiaba a «Reanudar» pero el reloj seguía; «Descartar» y «Terminar» no reaccionaban; solo «Ver ahora» funcionaba. El hilo del rastreo solo miraba la pausa y la parada al empezar cada página, y en una fase larga (lectura de sitemaps, una descarga lenta) no las veía hasta que acababa.
+- **Arreglo en el hilo (`Rastreador.kt`):** la fase de sitemaps respeta la pausa (el tiempo en pausa no cuenta) y la parada también dentro de las listas de páginas y medios de cada sitemap.
+- **Salida garantizada (`RastreadorUI.kt`):** «Descartar» y «Terminar» piden parar y, si el hilo no responde en 1,5 s, la interfaz lo suelta (`abandonar()`): cierra la hoja y muestra lo encontrado (o descarta). Un hilo soltado no guarda estado ni avisa al acabar, así que no pisa un rastreo nuevo. Si responde a tiempo, todo funciona como antes (incluido «continuar»).
+- Incluye lo de la 1.85.7.
+
+## 1.85.7 — Rastreo: Descartar y Terminar siempre a la vista, y paran de verdad
+
+- **Fallo:** en la hoja de progreso los cuatro botones iban en una fila de ancho libre. En pausa, «Pausar» pasa a «Reanudar» (más largo) y «Descartar» y «Terminar» quedaban fuera de la pantalla: no se podía cancelar ni descartar un rastreo pausado.
+- **Arreglo (`RastreadorUI.kt`):** `barraAcciones(..., repartir = true)`, como el gestor de pestañas: mismo ancho para los cuatro, con el texto en dos líneas si no cabe. Además «Descartando…» / «Terminando…» al pulsar.
+- **Parada inmediata (`Rastreador.kt`):** `parar` también cierra la conexión en curso (en un hilo aparte), porque `interrupt()` no corta una lectura de red bloqueada y el rastreo podía tardar hasta ~18 s en obedecer.
+
+## 1.85.6 — «Editar» de Elementos, dentro del panel
+
+- «Editar» (botón y pulsación larga en una fila del árbol) abría un diálogo nativo a pantalla casi completa con 14 entradas seguidas. Ahora es una pantalla del propio panel (como Detalle y Estilos), con el nombre del elemento en la cabecera y las acciones agrupadas: **Estilo**, **Reglas del sitio**, **Atributos y contenido**, **Copiar** y **Elemento** (Eliminar en rojo).
+- Mismas acciones que antes; tocar una fila cierra la pantalla y la lanza, y el árbol conserva la selección. Solo cambia `menuEditar` en `PanelDev.kt`. «CSS propio de este sitio…» sigue abriendo el editor existente.
+
+## 1.85.5 — El resalte del elemento sigue a la página al desplazar
+
+- **Fallo:** el recuadro azul del elemento elegido en «Elementos» es `position:fixed` y se pintaba una sola vez; al hacer scroll en la página se quedaba quieto en pantalla en vez de acompañar al elemento.
+- **Arreglo (`assets/devtools/agente.js`):** `pintar` recuerda el nodo resaltado y lo recoloca (un `requestAnimationFrame` por tanda) al `scroll` (también el de contenedores internos) y al `resize`. `quitarResalte` olvida el nodo. No cambia nada más del agente.
+
+## 1.85.4 — Cookies particionadas (Cloudflare) y aviso más corto
+
+- Tras la 1.85.3 solo quedaba `cf_clearance` (Cloudflare) de un sitio no conservado: son cookies **particionadas** (`Partitioned`, CHIPS) y su clave incluye la partición, así que caducarlas sin ese atributo no las alcanza. `borrarCookie` prueba también la variante `; Secure; SameSite=None; Partitioned`.
+- El aviso cuando quedan cookies era demasiado largo y se cortaba: ahora «Borrado, salvo N cookie(s) que no se pudo quitar».
+- Si aun así queda, es una cookie particionada bajo otro sitio de nivel superior, que la API `CookieManager` de Android no deja tocar de forma selectiva; se quita con el borrado total (sin sitios conservados).
+
+## 1.89.0 — Descargador propio de Optimo y «Abrir» al terminar
+
+- **Descargador propio** (nuevo ajuste «Descargador propio de Optimo» en Descargas › Ajustes, activado por defecto; desactivado se usa el gestor de Android como antes): las descargas normales pasan por `MotorDescargas`. Hasta 3 a la vez y el resto «En cola»; **Pausar y Reanudar** (en la pantalla de Descargas y en la notificación); reintentos solos con espera si falla la red o el servidor (408, 429, 5xx) y espera sin gastar intentos si no hay red; **reanuda por rango** tras un corte, tras cerrar la app o tras reiniciar (comprueba ETag/Last-Modified con `If-Range`: si el archivo cambió, empieza de nuevo); «Solo con Wi-Fi» pausa y reanuda al conectarse a Wi-Fi; una notificación por descarga (progreso, velocidad, Pausar/Reanudar, Cancelar) agrupadas bajo un resumen.
+- **Red segura también en las descargas:** `RedDescarga` usa `ClienteSeguro` y `RedSegura` (sin saltar a la red local, sin bajar de https a http, redirecciones comprobadas una a una) y manda las cookies de **cada** sitio por el que pasa, no las del primero a todos. Envía el `Referer` de la página (con el gestor de Android también, en la ruta de respaldo).
+- Lo descargado se guarda como `.part` en una carpeta de la app y al terminar se copia a Descargas con `EscritorDescarga` (MediaStore en Android 10+, con «(1)» si ya existía); necesita espacio libre para el archivo dos veces mientras se copia. Las de pestañas privadas no se anotan en la lista ni se conservan al cerrar, y sus notificaciones no muestran el nombre.
+- **Abrir con las apps de siempre** (`AbrirArchivo`): el tipo sale de la extensión cuando el servidor dio uno vacío o genérico (un zip como `octet-stream` o `x-zip-compressed` ofrece ahora los compresores); si ninguna app acepta el tipo, selector con «cualquier tipo». Vale para «Abrir», «Abrir con…», «Compartir» y la notificación.
+- **Aviso al terminar con «Abrir»** para todas las rutas: notificación «Descargado X» que abre el archivo (`AbrirDescargaActivity`, sin pantalla) y aviso dentro de la app con botón «Abrir». `data:` y `blob:` usan el mismo aviso. Mensajes iguales («Descargando X» / «Descargado: X»).
+- **GM_download** respeta «Confirmar antes de descargar» (el nombre del script se propone en la hoja). «Reintentar» en Descargas sigue sin preguntar; en las del descargador propio continúa por donde se quedó.
+- **Vídeo por trozos:** «Solo con Wi-Fi» también vale; los vídeos se ponen en cola (uno a uno, en orden) en vez de rechazarse; la notificación final abre el vídeo.
+- `pruebas/descargas/`: servidor de pruebas para el ordenador (`servidor_pruebas.py`: rangos, cortes, ETag que cambia, `Referer`, 503, redirecciones, tipos mal declarados), su comprobación (`probar_servidor.py`) y un modelo de la lógica de reanudación (`modelo_motor.py`).
+
+
+## 1.89.1 — GM_download acepta blob: y data:, siempre con confirmación y tamaño (sobre el descargador de 1.89.0)
+
+- `GM_download` con una dirección `blob:` o `data:` ya no se rechaza. No usa la red ni el canal de los scripts (no necesita `@connect`): la plantilla lanza una descarga normal de la página (`<a download>`; los `data:` se convierten antes en un Blob sin pasar por `fetch`, para no depender de la CSP) y la app la trata como cualquier descarga `blob:` de una web (`ControlDescargas.descargarBlobWeb`).
+- **Pregunta siempre**, sea cual sea el tamaño y aunque «Confirmar antes de descargar» esté desactivado, con el nombre editable, el sitio, el tipo y el **tamaño** (el script de `GUION_WEB` ahora avisa del tamaño del blob en el mensaje `pedir`; también lo muestra para las descargas blob: de cualquier web). Si el tamaño no se conoce, no se muestra.
+- Solo funciona justo después de un toque del usuario (`navigator.userActivation`), como `GM_openInTab` y `GM_setClipboard`; sin toque da `onerror` con el motivo. Los `data:` inválidos también dan `onerror`.
+- Límites: lo que ya había para blob: (hasta 128 MB guardados en memoria de la página; si no, se pide con `fetch`). El diálogo muestra el sitio de la página, no el nombre del script. `onload` significa «descarga lanzada», no «terminada».
+- Las direcciones `http(s)` siguen yendo por `@connect` y sin red local, como antes.
+- Pruebas: `probar_script_propio.py` (blob:, data: base64 y con %, inválido, sin toque, sin uso del canal).
+
+
+## 1.90.1 — Anonimato: huella, hora e idioma, enlaces limpios, proxy/Tor en toda la red y .onion (sobre 1.89.1)
+
+- **`Anonimato.kt` (nuevo).** Escudo › «Anonimato»: *Huella digital* (Desactivado / Estándar, por defecto / Estricto), *Hora e idioma*, *Quitar rastreadores de los enlaces*, *Proxy o Tor*, *Comprobar mi IP y país*.
+- **Huella.** Estándar: `Sec-GPC` y `navigator.globalPrivacyControl`/`doNotTrack`; batería, `connection`, memoria y núcleos con valores fijos. Estricto: ruido estable en canvas, WebGL (fabricante/renderizador) y audio, sin `document.referrer` ni referer entre sitios, sin lista de dispositivos multimedia y sin WebRTC. Ya no deja ninguna marca en `window`.
+- **Hora e idioma.** Real, «Neutro» (UTC + en-US) o un país (zona + idioma). Reescribe en JS `Date` (getters, setters, `toString`, constructor con componentes), `Intl` y `toLocale*String`, `navigator.language(s)`; y manda `Accept-Language` en la carga principal. **Límite:** el `Accept-Language` de los subrecursos lo pone el WebView con el idioma real del sistema.
+- **Enlaces limpios.** `utm_*`, `fbclid`, `gclid`, `msclkid`, `mc_eid`… se quitan al tocar un enlace o seguir una redirección (`ClienteWebPagina`).
+- **Proxy en toda la red, fallando cerrado.** `ProxyController` para el WebView y `java.net.Proxy` en `ClienteSeguro.abrir` para todo lo demás (descargador, vídeo por trozos, rastreador, miniaturas, tamaños, scripts, `@require`, PWA, listas, visor). El proxy resuelve los nombres: con proxy `RedSegura.esPrivada` no hace DNS local. Proxy mal escrito, WebView sin soporte o proxy caído = no se navega ni se descarga. Con proxy: descargador propio obligatorio (el gestor de Android no usa proxy, se bloquea), sin ubicación, sin Safe Browsing, WebRTC apagado.
+- **Pestañas privadas con proxy.** No se garantiza que el perfil aislado use el proxy del WebView (sin verificar): con proxy configurado no navegan, salvo el interruptor «Permitir pestañas privadas con proxy» (comprobarlo con una web de IP).
+- **`.onion`** (`Omnibox.esLocal` las trata como http directo): solo se abren con Tor (Orbot); sin Tor avisan y no se resuelve el nombre en ningún sitio.
+- **Indicador:** la insignia del escudo muestra «Tor» o «P» con proxy activo y sin contador de bloqueos.
+- **Seguridad de red (hallazgos de revisión):** nuevo `DescargaSegura.abrir` (redirecciones a mano, máx. 5 saltos, cada uno con https/host/IP pública/sin bajar de esquema, por `ClienteSeguro`). `Listas.kt` ya no sigue redirecciones automáticas. `VisorArchivos.kt` usa la red segura y pide las cookies del sitio de **cada** salto, no las del primero.
+- Sigue fuera del proxy (por diseño): lo que se entrega a otras apps (Optimo Play, reproductores externos, «Abrir con»).
+
+
+## 1.90.5 — `GM_openInTab` en segundo plano: el contador de pestañas se actualiza
+
+- La pestaña abierta en segundo plano por un script se creaba bien (queda en la lista del gestor, sin cargar hasta que se abre), pero la barra de abajo no repintaba el contador y parecía que no había pasado nada (se arreglaba al recargar). Ahora se repinta al crearla (`actualizarUi()` en `accionesScripts.abrirPestana`).
+
+## 1.91.3 — Los formularios con un valor propuesto ya no abren el teclado
+
+- **Molestia:** al pulsar «descargar», la hoja de guardado daba el foco al nombre y abría el teclado, que había que ocultar para poder guardar, aunque casi nunca se cambia el nombre.
+- **Arreglo:** `Hoja.sinFocoInicial()` (sin teclado y con el foco retenido por la propia hoja); tocar el campo lo edita con normalidad, con el nombre seleccionado como antes. Se aplica a: guardar descarga (`Descargas.confirmarDescarga`), nombre al instalar una app web (`InstalarApp`), «Espacio de datos» al abrir un archivo como app web (`DialogoHoja.sinFocoInicial()`, nuevo) y el «Nombre» al añadir un acceso a inicio (`Dialogos.textoPropuesto`, nuevo).
+- **Sin cambios** en `Dialogos.texto` y el resto de formularios donde se escribe de verdad (campos vacíos o «https://», renombrar, buscadores, editores de scripts y CSS): siguen abriendo el teclado.
+
+## 1.91 — Elegir buscador desde la página de inicio
+
+- Flecha al final de la caja de búsqueda: el buscador elegido vale solo para esa búsqueda; el predeterminado sigue siendo el de Ajustes.
+- Nuevo buscador: YouTube (también disponible en Ajustes).
+
+## 1.93.0 — Scripts globales: un script para todos los sitios, con exclusiones
+
+- **Scripts globales.** Un script puede guardarse para «Todos los sitios» (el «sitio» interno es `*`, `ReglasUsuario.GLOBAL`): se ejecuta en todas las páginas http/https salvo en los sitios excluidos. Máximo 10 (`MAX_GLOBALES`).
+- **Cómo se instala** (nunca por accidente): al importar un `.user.js` que pide todas las páginas (`@match *://*/*`) sale el interruptor «Instalar para todos los sitios» (apagado por defecto), con la lista de lo que podrá hacer (red hacia los `@connect`, abrir pestañas, avisos, portapapeles, descargas) y, al pulsar «Instalar», una confirmación aparte. También se pueden escribir a mano: Todos mis scripts › 🌍 Scripts globales › «＋ Nuevo script global». Un script global que llega dentro de una copia de seguridad entra **en pausa**.
+- **Sitios sin scripts globales** (banco, pagos, correo…): lista nueva (`ScriptsGlobales.kt`) en Todos mis scripts, con «Excluir el sitio actual»; también un interruptor «Scripts globales en este sitio» en «Personalizar este sitio». Vale para el sitio y sus subdominios. Se aplica en la propia página (se pasa a la plantilla como `@exclude` en forma de expresión regular, `MotorAnuncios.excluirSitio`) y la app lo vuelve a comprobar (`ReglasUsuario.jsPara`) antes de dar red o acciones a un script.
+- **Red de los scripts globales.** Si un script global pide red (`@connect`), el canal `__optimoXhr` se registra en todas las páginas de esa pestaña (antes nunca se registraba en «*»). La seguridad no cambia: cada mensaje lleva el testigo del script (hash de su código y un secreto de la app), que solo existe en las páginas donde el script corre, y la app valida `@grant`, `@connect`, límites y red local como siempre. En un sitio excluido no hay testigo: la petición se rechaza.
+- **Avisos.** «Todos mis scripts» muestra un aviso mientras haya globales activos; en la pestaña Script de las herramientas de desarrollo, los globales salen marcados con «🌍 Global».
+- `hostsConReglas()` ya no devuelve «*» (así Datos del sitio y Limpieza no lo tratan como un sitio); `hostsConScripts()` sí.
+- Pruebas: `pruebas/scripts/probar_globales.py` (corre en cualquier sitio; no en el excluido, `www.` ni subdominios; sí en dominios que solo se le parecen).
+
+## 1.94.0 — Más botones para las barras y buscador al día
+
+- **Botones nuevos del catálogo de barras** (Aspecto › Barras › «Añadir»). Vienen sin colocar en ninguna barra: las barras solo guardan los botones que tú pones, así que no cambia nada hasta que los añadas. Esta página: 🎛 Personalizar este sitio, 🔴 Mantener activa, 🗃 Guardar la página como…, 🖼 Cargar las imágenes, 📉 Ahorro de datos, 📲 Instalar como aplicación, 📤 Compartir las reglas del sitio. Guardados: 📋 Listas de enlaces. Herramientas: 📊 Ver el último rastreo, 📜 Scripts de este sitio, 🌍 Scripts globales. Optimo: 🔒 Privacidad y datos, 🗄 Copia de seguridad. Quedan fuera a propósito «Cerrar todas» y «Cerrar Optimo» (cierran sin confirmar al primer toque).
+- **Acciones nuevas** `SCRIPTS_SITIO` (abre los scripts del sitio actual; pide abrir antes una página web) y `SCRIPTS_GLOBALES` (abre la lista de globales, que ahora tiene arriba el botón «🚫 Sitios sin scripts globales»).
+- **Buscador del menú y universal (@ajustes):** 25 entradas nuevas en `BuscadorMenu`: scripts (de este sitio, todos, globales, exclusiones, globales por sitio), toque automático, bloquear URL, no suspender por inactividad, anonimato/proxy/OptimoTor, redirecciones, HTTPS primero, quitar rastreadores de enlaces, estadísticas, listas de filtros, contador del escudo, buscador del menú, gestos y paneles, accesos y escudo del inicio, descargador propio, recordar descargas, robots.txt del rastreo y varias de General.
+- **Prueba nueva** `pruebas/estatica/indice_buscador.py` (`python3 pruebas/estatica/indice_buscador.py .`): falla si un interruptor, selector o deslizador de las pantallas de ajustes no tiene entrada en el buscador, si algún valor de `AccionMenu` no tiene rama en `ejecutarMenu` (el `when` es exhaustivo: sin la rama no compila), si se repite un id del catálogo de barras o si un botón usa una acción que no existe. Hay que pasarla al añadir ajustes o acciones.
+- Los botones que alternan algo (escritorio, oscurecer, mantener activa, ahorro) siguen sin mostrar en la barra si están activos: queda como mejora aparte.
+
+## 1.94.1 — Accesos rápidos del menú: hasta 12 y botones nuevos
+
+- `AccesosMenu.MAX` pasa de 8 a 12 (Aspecto › Accesos rápidos del menú). Los que ya tenías elegidos no cambian. Con 7 o más accesos el menú los reparte en filas de 4, así que 12 son tres filas.
+- Entran al catálogo de accesos: 🔴 Mantener activa, 🗃 Guardar como…, 📉 Ahorro de datos, 📲 Instalar como aplicación, 📋 Listas de enlaces, 📊 Ver último rastreo, 🔒 Privacidad y datos, 📜 Scripts de este sitio y 🌍 Scripts globales. Con los que ya había (Personalizar, Cargar imágenes, Compartir reglas, Copia de seguridad…), todos los botones nuevos de las barras de 1.94.0 están también aquí.
+
+## 1.95.0 — El candado se personaliza (Aspecto › Interfaz de Optimo › Candado)
+
+- **Qué sale al pulsar el candado** ahora lo eliges tú. Por defecto es exactamente lo de antes (conexión, «mantenida activa», dominio; y las opciones silenciar, mantener activa, certificado, privacidad del sitio, bloquear, copiar y compartir). Se guarda en `Ajustes.candadoOpciones` (ids separados por comas y en orden; vacío = por defecto, «-» = ninguno).
+- **Datos que se pueden mostrar arriba** (cada uno en su línea): tipo de conexión, aviso de mantenida activa, dominio, **bloqueos en esta página**, **certificado (quién lo emitió y cuándo caduca)**, **proxy, Tor y VPN** (con el estado de OptimoTor), **huella digital** y **hora e idioma** que anuncia el navegador.
+- **Opciones nuevas**: Protección de este sitio, Anonimato (abre el centro de protección), Comprobar mi IP y país, Abrir la versión segura (HTTPS; solo en páginas http), Versión de escritorio, Personalizar este sitio y Copiar solo el dominio. Se ordenan y se activan o quitan con ▲ ▼ y el interruptor; datos y opciones se ordenan por separado.
+- Cada elemento solo sale cuando tiene sentido en esa página (el certificado, solo en HTTPS; «mantener activa» y «bloquear», solo en webs normales…).
+- Código nuevo en `OpcionesCandado.kt` (catálogo y elección) y `PanelCandado.kt` (el panel y su interfaz `AnfitrionCandado`); `MainActivity.mostrarInfoSitio` solo lo abre. El buscador tiene la entrada «Candado: qué sale al pulsarlo».
+
+## 1.95.1 — Candado: conectar y desconectar Tor con un toque
+
+- Opción nueva del candado, «Conectar o desconectar Tor (un toque)» (Aspecto › Interfaz de Optimo › Candado › Opciones; viene desactivada). Sin proxy sale «🧅 Conectar Tor»: elige Tor (SOCKS) y lo conecta con OptimoTor (o avisa si hay que abrir Orbot). Con Tor elegido sale «🧅 Desconectar Tor» (mientras conecta, «Cancelar la conexión de Tor»); con otro proxy, «Desconectar el proxy (…)». Quitar el proxy apaga OptimoTor si la encendió Optimo.
+- Reutiliza `aplicarAnonimato()` del centro de protección (nueva función `AnfitrionCandado.alternarTor`), así que el comportamiento es idéntico al de elegir el proxy a mano.
+
+## Herramienta: Autoprueba de Optimo (`pruebas/autoprueba/`)
+
+- `Autoprueba-Optimo.html`: batería automática de pruebas que se abre en Optimo y genera un informe copiable (anonimato, bloqueos, cookies, almacenamiento, voz, scripts de usuario y enlaces limpios). Guía en `pruebas/autoprueba/LEEME.md`; la prueba de la propia página, en `probar_autoprueba.py`.
+
+## 1.95.2 — Con proxy, «Ver sin protección» ya no deja ver tu IP por WebRTC
+
+- **Hallazgo de la Autoprueba** (con Tor activo y el bloqueo pausado en el sitio): la página seguía viendo tus IP reales por WebRTC (IPv4 e IPv6) aunque el servidor viera la salida de Tor. Causa: la pausa de un sitio apagaba todo el script de anonimato, también la parte que quita WebRTC.
+- **Arreglo** (`GUION` en `Anonimato.kt`): con proxy configurado, WebRTC sigue desactivado en un sitio pausado; el resto del script (huella, región…) sí se apaga como antes. Sin proxy, la pausa lo apaga todo igual que siempre (así siguen funcionando las videollamadas en un sitio pausado).
+- Prueba: `pruebas/scripts/probar_webrtc_pausa.py` ejecuta el script real en Chromium con y sin pausa y con y sin proxy.
+- La Autoprueba ya no espera protección de huella cuando indicas «Bloqueo: pausado» (la pausa también apaga la huella, a propósito); sí sigue exigiendo WebRTC desactivado con proxy.
+
+## 1.99.1 — Pendientes al día
+
+- Solo cambia la documentación (`PENDIENTES-Optimo.md`, que estaba en «Estado a 1.95.2», y esta sección) y la versión; el código es el de 1.99.0.
+- Quitados de pendientes (y anotados en su apartado 4) los que ya viste funcionar: candado «Conectar/Desconectar Tor» (1.95.1), `GM_download` blob:/data: (1.89.1), scripts 1.86.0, varios scripts por sitio (1.83.x), pestaña Script (1.84.0), «Mantener activa» (1.82.0–1.82.1), `GM_xmlhttpRequest` con `@connect` (1.87.0 c) y lo comprobado con la Autoprueba (huella estricta, enlaces limpios, emergentes, cookies de terceros, Tor, WebRTC con proxy).
+- Recortado el pendiente de enlaces limpios (queda solo «solo `utm_*` → sin `?`» y «interruptor apagado no cambia»); la medida de batería de «Mantener activa» pasó al párrafo «Medir».
+- Añadida al principio del bloque 1 una referencia a la Autoprueba.
+
+## 1.99.2 — Pendientes divididos en dos archivos
+
+- `PENDIENTES-Optimo.md` pasa a ser un índice. Las **pruebas por hacer en el móvil** están en `PENDIENTES-probar.md` (153 casillas sin marcar) y lo **por mejorar o decidido no hacer** en `PENDIENTES-mejorar.md`.
+- Las pruebas de las versiones 1.80 a 1.89 que estaban dentro del apartado «Retirado por estar hecho» (con casillas sin marcar) se han movido a «Pruebas de versiones anteriores todavía sin ver» en `PENDIENTES-probar.md`.
+- Solo documentación y versión; el código es el de 1.99.1.
