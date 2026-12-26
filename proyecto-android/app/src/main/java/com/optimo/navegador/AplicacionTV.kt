@@ -3,6 +3,7 @@ package com.optimo.navegador
 import android.app.Application
 import android.os.Build
 import android.webkit.WebView
+import androidx.webkit.WebViewFeature
 import android.widget.Toast
 import com.norman.webviewup.lib.UpgradeCallback
 import com.norman.webviewup.lib.WebViewUpgrade
@@ -61,6 +62,15 @@ class AplicacionTV : Application() {
     }
 
     companion object {
+        /** Funciones del motor web que Optimo usa y que con el motor de Google cargado a mano podrían no estar. */
+        fun funcionesMotor(): String {
+            fun si(f: String) = try { if (WebViewFeature.isFeatureSupported(f)) "sí" else "NO" } catch (e: Throwable) { "?" }
+            return "inicio de scripts " + si(WebViewFeature.DOCUMENT_START_SCRIPT) +
+                " · mensajes de página " + si(WebViewFeature.WEB_MESSAGE_LISTENER) +
+                " · proxy/Tor " + si(WebViewFeature.PROXY_OVERRIDE) +
+                " · perfiles " + si(WebViewFeature.MULTI_PROFILE)
+        }
+
         private const val PAQUETE = "com.google.android.webview"
         const val SUFIJO_PRIVADO = "privada"
 
