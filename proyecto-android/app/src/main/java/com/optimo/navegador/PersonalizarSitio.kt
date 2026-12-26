@@ -9,17 +9,16 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** Lo que Personalizar este sitio necesita de MainActivity. */
-interface AnfitrionSitio {
+interface AnfitrionSitio : ConAviso, ConAnuncios {
     /** Prepara la navegación con los ajustes del sitio y recarga la página. */
     fun recargar(p: Pestana, sitio: String)
     fun aplicarTexto()
-    fun reinstalarAnuncios()
     fun elegirElemento(p: Pestana)
     fun quitarCapa(p: Pestana)
     fun reglasDe(sitio: String)
     fun editarCss(p: Pestana, sitio: String)
+    fun editarJs(p: Pestana, sitio: String)
     fun datosDelSitio(sitio: String)
-    fun avisar(texto: String)
 }
 
 /**
@@ -91,6 +90,10 @@ class PanelSitio(
         if (propios > 0) insignias.add(propios.toString() + (if (propios == 1) " ajuste propio" else " ajustes propios"))
         if (reglas > 0) insignias.add(reglas.toString() + (if (reglas == 1) " regla" else " reglas"))
         if (css.isNotBlank()) insignias.add("CSS propio")
+        val scripts = ReglasUsuario.scriptsDe(sitio)
+        if (scripts.isNotEmpty()) insignias.add(scripts.size.toString() + (if (scripts.size == 1) " script" else " scripts"))
+        if (ReglasUsuario.listaUrls().any { it.sitio == sitio }) insignias.add("URL bloqueadas")
+        if (ReglasUsuario.listaToques().any { it.host == sitio }) insignias.add("Toque automático")
         hoja.insignias(insignias)
 
         if (pendiente) {
@@ -108,10 +111,11 @@ class PanelSitio(
             cambio()
         }
         hoja.rotulo("Modo oscuro")
-        hoja.segmentos(listOf("Auto", "Siempre", "Nunca"), ajustes.modoOscuroEn(sitio)) { i ->
+        hoja.segmentos(listOf("Auto", "Siempre", "Nunca", "Claro"), ajustes.modoOscuroEn(sitio)) { i ->
             ajustes.fijarModoOscuroEn(sitio, i)
             cambio()
         }
+        hoja.nota("«Claro» (experimental) pide a la web su versión clara aunque el sistema esté en oscuro. Se aplica al recargar la pestaña.")
         hoja.rotulo("Imágenes")
         hoja.segmentos(listOf("Según ajustes", "Siempre", "Nunca"), ajustes.imagenesEn(sitio)) { i ->
             ajustes.fijarImagenesEn(sitio, i)
@@ -214,6 +218,20 @@ class PanelSitio(
         hoja.fila("CSS propio", "Estilos que escribes tú para este sitio", if (lineas == 0) "vacío" else lineas.toString() + (if (lineas == 1) " línea" else " líneas"), icono = "🎨") {
             hoja.cerrar()
             g.editarCss(p, sitio)
+        }
+        val activos = scripts.count { it.activa }
+        hoja.fila("Scripts", "JavaScript que se ejecuta en cada visita a este sitio; también importa archivos .user.js", if (scripts.isEmpty()) "ninguno" else if (activos == scripts.size) scripts.size.toString() else activos.toString() + " de " + scripts.size, icono = "🧩") {
+            hoja.cerrar()
+            g.editarJs(p, sitio)
+        }
+
+        if (ReglasUsuario.scriptsDe(ReglasUsuario.GLOBAL).isNotEmpty()) {
+            val globales = ReglasUsuario.scriptsDe(ReglasUsuario.GLOBAL).count { it.activa }
+            hoja.interruptor("Scripts globales en este sitio", "Hay $globales activos que se ejecutan en todas las páginas", !ReglasUsuario.sitioSinGlobales(sitio)) { v ->
+                if (v) ReglasUsuario.quitarSinGlobalQueAfecta(sitio) else ReglasUsuario.agregarSinGlobal(sitio)
+                g.reinstalarAnuncios()
+                cambio()
+            }
         }
 
         // ---- pie
