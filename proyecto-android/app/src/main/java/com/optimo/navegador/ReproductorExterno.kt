@@ -103,7 +103,7 @@ object ReproductorExterno {
             i.setClassName(PAQUETE, ACTIVIDAD)
             if (!titulo.isNullOrBlank()) i.putExtra("title", titulo)
             // Magnets y enlaces de Mega no pasan por la red del navegador: no hacen falta cabeceras ni se cuenta de qué página vienen.
-            if (!referer.isNullOrBlank() && !esMagnet(url) && !esMega(url)) i.putExtra("referer", referer)
+            if (!referer.isNullOrBlank() && !esMagnet(url) && !esMega(url)) PoliticaRed.sinDatos(referer)?.let { i.putExtra("referer", it) }
             if (!ua.isNullOrBlank() && !esMagnet(url) && !esMega(url)) i.putExtra("user_agent", ua)
             // Tarea aparte: Optimo Play aparece como su propia tarjeta en Recientes y Optimo queda intacta para volver a ella.
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
