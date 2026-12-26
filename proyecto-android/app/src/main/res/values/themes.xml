@@ -3,5 +3,7 @@
     <style name="Theme.Optimo" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@android:color/white</item>
     </style>
+    <!-- Solo para el WebView del modo «Claro» de un sitio: el WebView lee de aquí si el tema es claro (prefers-color-scheme). -->
+    <style name="TemaWebClaro" parent="android:Theme.Material.Light.NoActionBar" />
 </resources>
 
