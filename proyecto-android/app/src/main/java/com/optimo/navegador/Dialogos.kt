@@ -36,13 +36,24 @@ object Dialogos {
         h.mostrar()
     }
 
-    /** Pide un texto (nombre, dirección…). Vacío solo se acepta con [permitirVacio]. */
+    /** Pide un texto (nombre, dirección…). Vacío solo se acepta con [permitirVacio]. Abre el teclado: es para escribir. */
     fun texto(
         act: Activity, paleta: Paleta, privada: Boolean,
         titulo: String, inicial: String, permitirVacio: Boolean = false, alAceptar: (String) -> Unit
+    ) = pedir(act, paleta, privada, titulo, inicial, permitirVacio, true, alAceptar)
+
+    /** Como [texto], para un valor propuesto que casi siempre se acepta: sin teclado ni foco al abrir; tocar el campo lo edita. */
+    fun textoPropuesto(
+        act: Activity, paleta: Paleta, privada: Boolean,
+        titulo: String, inicial: String, alAceptar: (String) -> Unit
+    ) = pedir(act, paleta, privada, titulo, inicial, false, false, alAceptar)
+
+    private fun pedir(
+        act: Activity, paleta: Paleta, privada: Boolean,
+        titulo: String, inicial: String, permitirVacio: Boolean, conTeclado: Boolean, alAceptar: (String) -> Unit
     ) {
         val h = Hoja(act, paleta, privada)
-        h.teclado(true)
+        if (conTeclado) h.teclado(true) else h.sinFocoInicial()
         h.encabezado(titulo)
         val c = h.campo("", inicial)
         c.setSelectAllOnFocus(true)
@@ -57,7 +68,7 @@ object Dialogos {
         }
         h.boton("Cancelar") { h.cerrar() }
         h.mostrar()
-        c.requestFocus()
+        if (conTeclado) c.requestFocus()
     }
 
     /** Lista de acciones (nombre, en rojo si destructiva, acción). Cada una cierra la hoja antes de ejecutarse. */
