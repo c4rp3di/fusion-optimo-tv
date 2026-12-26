@@ -9,6 +9,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import org.json.JSONObject
+import org.json.JSONTokener
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.util.WeakHashMap
@@ -85,6 +86,8 @@ class MotorAnuncios(contexto: Context, private val ajustes: Ajustes) {
 
     private val c = contexto.applicationContext
 
+    init { LibreriasScripts.iniciar(c) }
+
     private val reglas: ReglasAnuncios by lazy {
         val f = File(c.filesDir, "reglas_anuncios.json")
         var r: ReglasAnuncios? = null
@@ -102,7 +105,7 @@ class MotorAnuncios(contexto: Context, private val ajustes: Ajustes) {
 
     private fun leerTexto(nombre: String): String = synchronized(textos) {
         textos.getOrPut(nombre) {
-            try { c.assets.open("anuncios/$nombre").bufferedReader().use { it.readText() } } catch (e: Exception) { "" }
+            try { c.assets.open(if (nombre.contains('/')) nombre else "anuncios/$nombre").bufferedReader().use { it.readText() } } catch (e: Exception) { "" }
         }
     }
 
@@ -119,6 +122,11 @@ class MotorAnuncios(contexto: Context, private val ajustes: Ajustes) {
         if (request.isForMainFrame) return null
         val uri = request.url
         val host = (uri.host ?: return null).lowercase()
+        // «Bloquear URL» del usuario: es lo más concreto que se puede pedir, así que gana a las excepciones de dominio. Respuesta vacía con CORS.
+        if (ReglasUsuario.urlBloqueada(paginaHost, uri.toString())) {
+            motivo?.invoke(EstadisticasBloqueo.ANUNCIO)
+            return respuestaUrlBloqueada(request)
+        }
         // Excepción del usuario (por sitio o para todos): pasa tal cual, sin bloquear ni sustituir.
         if (ReglasUsuario.permitido(paginaHost, host)) return null
         val ruta = (uri.encodedPath ?: "").lowercase()
@@ -166,6 +174,12 @@ class MotorAnuncios(contexto: Context, private val ajustes: Ajustes) {
             return conCors(request, mime, ByteArray(0))
         }
         return null
+    }
+
+    /** Respuesta vacía (con CORS) para una petición que una regla «Bloquear URL» del usuario ha parado. */
+    fun respuestaUrlBloqueada(request: WebResourceRequest): WebResourceResponse {
+        val vacioJs = (request.url.encodedPath ?: "").lowercase().endsWith(".js")
+        return conCors(request, if (vacioJs) "application/javascript" else "text/plain", ByteArray(0))
     }
 
     private fun cabecera(request: WebResourceRequest, nombre: String): String? {
@@ -268,11 +282,118 @@ class MotorAnuncios(contexto: Context, private val ajustes: Ajustes) {
         for (s in ReglasUsuario.selectoresPara(host)) lista.put(s + "{display:none!important}")
         for (c in ReglasUsuario.cssPara(host)) lista.put(c)
         if (lista.length() == 0) return null
-        return CSS_USUARIO_JS.replace("__LISTA__", lista.toString())
+        // «Ver sin protección»: en los sitios pausados las reglas del usuario tampoco se aplican (se comprueba al ejecutar, también en subdominios).
+        val js = CSS_USUARIO_JS.replace("__LISTA__", lista.toString())
+        val pausa = JSONArray()
+        for (h in ajustes.sitiosPausados()) pausa.put(h)
+        if (pausa.length() == 0) return js
+        return "(function(){var P=$pausa,h0=location.hostname;for(var i0=0;i0<P.length;i0++){if(h0===P[i0]||h0.endsWith('.'+P[i0]))return;}\n$js\n})();"
+    }
+
+    /** «Ver sin protección»: en los sitios pausados el script no hace nada (se comprueba al ejecutar, también en subdominios). */
+    private fun conPausa(js: String): String {
+        val pausa = JSONArray()
+        for (h in ajustes.sitiosPausados()) pausa.put(h)
+        if (pausa.length() == 0) return js
+        return "(function(){var P=$pausa,h0=location.hostname;for(var i0=0;i0<P.length;i0++){if(h0===P[i0]||h0.endsWith('.'+P[i0]))return;}\n$js\n})();"
+    }
+
+    /**
+     * Un guion por cada script propio de [scripts], cada uno en su plantilla (`script_propio.js`) con lo que dice su cabecera:
+     * @match/@include/@exclude (en qué páginas), @run-at (cuándo) y @name. Van separados para que un error de sintaxis en uno no
+     * impida a los demás. Con [instalado] (visitas) llevan una marca contra duplicados y respetan la pausa del bloqueo; sin él
+     * (botón «Probar») se ejecutan siempre y sin mirar las páginas.
+     */
+    /** Código de las librerías de @require ya guardadas (cada una en su try), o un aviso en consola si falta alguna. */
+    private fun librerias(cab: CabeceraUserscript): String {
+        if (cab.requires.isEmpty()) return ""
+        val sb = StringBuilder()
+        for (u in cab.requires) {
+            val t = LibreriasScripts.leer(u)
+            if (t != null) sb.append(";try{\n").append(t).append("\n}catch(e){try{console.error(ETQ,'@require falló',e)}catch(x){}}\n")
+            else sb.append("try{console.warn(ETQ,'@require sin descargar: '+").append(JSONObject.quote(u)).append(")}catch(e){}\n")
+        }
+        return sb.toString()
+    }
+
+    /** Recursos de @resource ya guardados, como objeto JS {nombre: {t: texto, m: tipo}} (solo texto). */
+    private fun recursos(js: String): String {
+        val rec = Userscripts.recursos(js)
+        if (rec.isEmpty()) return "{}"
+        val o = JSONObject()
+        for ((n, u) in rec) {
+            val t = LibreriasScripts.leer(u) ?: continue
+            val ext = u.substringBefore('#').substringBefore('?').substringAfterLast('.', "").lowercase()
+            val mime = when (ext) {
+                "css" -> "text/css"; "json" -> "application/json"; "svg" -> "image/svg+xml"; "js" -> "text/javascript"
+                "html", "htm" -> "text/html"; "xml" -> "text/xml"; else -> "text/plain"
+            }
+            o.put(n, JSONObject().put("t", t).put("m", mime))
+        }
+        // Que ninguna marca de la plantilla (__CODIGO__, etc.) pueda colarse desde el contenido de un recurso.
+        return o.toString().replace("__", "\\u005f\\u005f")
+    }
+
+    /** Nombre apto para una URL de fuente: solo letras y cifras, el resto guiones. */
+    fun nombreFuente(t: String): String = t.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(40).ifEmpty { "script" }
+
+    /** @exclude del script; en un script global se suman los sitios donde el usuario no quiere scripts globales. */
+    private fun excluidos(r: ReglaJs, cab: CabeceraUserscript): List<String> =
+        if (r.host == ReglasUsuario.GLOBAL) cab.excludes + ReglasUsuario.sitiosSinGlobales().map { excluirSitio(it) } else cab.excludes
+
+    /** Patrón (expresión regular, formato «/…/i» de la plantilla) del sitio y sus subdominios; los sitios solo llevan letras, cifras, puntos y guiones. */
+    private fun excluirSitio(sitio: String): String = "/^https?:\\/\\/(?:[^\\/]+\\.)?" + sitio.replace(".", "\\.") + "(?::\\d+)?\\//i"
+
+    fun guionJs(scripts: List<ReglaJs>, instalado: Boolean): List<String> {
+        if (scripts.isEmpty()) return emptyList()
+        val plantilla = leerTexto("script_propio.js")
+        if (plantilla.isBlank()) return emptyList()
+        val salida = ArrayList<String>()
+        for (r in scripts) {
+            val c = r.js
+            val cab = Userscripts.cabecera(c)
+            val fuente = "optimo-script/" + nombreFuente(r.titulo) + (if (instalado) "" else "-prueba") + ".user.js"
+            val clave = if (instalado) JSONObject.quote("__optimoJs_" + c.hashCode()) else "''"
+            val js = plantilla
+                .replace("__CLAVE__", clave)
+                .replace("__NOMBRE__", JSONObject.quote(r.titulo))
+                .replace("__MATCH__", JSONArray(cab.matches).toString())
+                .replace("__INCLUDE__", JSONArray(cab.includes).toString())
+                .replace("__EXCLUDE__", JSONArray(excluidos(r, cab)).toString())
+                .replace("__ARRANQUE__", JSONObject.quote(Userscripts.arranque(cab)))
+                .replace("__FORZAR__", (!instalado).toString())
+                .replace("__FUENTE__", JSONObject.quote(fuente))
+                .replace("__TOKEN__", JSONObject.quote(RedScripts.token(c)))
+                .replace("__RECURSOS__", recursos(c))
+                .replace("__CODIGO__", librerias(cab) + c)
+            // La línea sourceURL hace que los errores y la pestaña Fuentes muestren «optimo-script/nombre.user.js».
+            salida.add((if (instalado) conPausa(js) else js) + "\n//# sourceURL=" + fuente)
+        }
+        return salida
+    }
+
+    /**
+     * Prueba [js] en la página abierta sin guardarlo. Primero comprueba la sintaxis (un error de sintaxis no se puede capturar al
+     * ejecutar); [alTerminar] recibe el mensaje de error, o null si se ejecutó. Un fallo en tiempo de ejecución va a la consola de
+     * las herramientas de desarrollo.
+     */
+    fun probarJs(web: WebView, js: String, alTerminar: (String?) -> Unit) {
+        // Si la página prohíbe eval (CSP), la comprobación no puede hacerse y se ejecuta igualmente.
+        val comprobar = "(function(){try{new Function(" + JSONObject.quote(js) + ");return 'ok';}catch(e){return (e instanceof EvalError)?'ok':String(e&&e.message||e);}})()"
+        web.evaluateJavascript(comprobar) { crudo ->
+            val r = try { JSONTokener(crudo ?: "null").nextValue() as? String } catch (e: Exception) { null }
+            if (r != null && r != "ok") {
+                alTerminar(r)
+            } else {
+                for (g in guionJs(listOf(ReglaJs("", js)), false)) web.evaluateJavascript(g, null)
+                alTerminar(null)
+            }
+        }
     }
 
     /** Aplica ya en la página abierta lo guardado para [host] (las visitas futuras lo hacen los scripts de inicio). */
     fun aplicarAhora(web: WebView, host: String) {
+        if (ajustes.bloqueoPausadoEn(host)) return
         val js = guionUsuario(host) ?: return
         web.evaluateJavascript(js, null)
     }
@@ -287,7 +408,7 @@ class MotorAnuncios(contexto: Context, private val ajustes: Ajustes) {
 
     /** Script que elige el elemento en (x, y), subiendo [nivel] contenedores, y lo resalta; devuelve JSON o null. */
     fun scriptElemento(x: Float, y: Float, nivel: Int): String =
-        "(" + leerTexto("elegir_elemento.js").trim() + ")(" + x + "," + y + "," + nivel + ")"
+        "(" + leerTexto("elegir_elemento.js").trim() + ")(" + x + "," + y + "," + nivel + ",(" + leerTexto("comun/selector_estable.js").trim() + "))"
 
     /** Script que identifica el anuncio en el punto (x, y) en píxeles CSS; devuelve JSON o null. */
     fun scriptElegir(x: Float, y: Float): String =
@@ -302,6 +423,78 @@ class MotorAnuncios(contexto: Context, private val ajustes: Ajustes) {
     private fun reglasDeOrigen(sitio: String): Set<String> =
         if (sitio == "*") setOf("*")
         else setOf("https://$sitio", "https://*.$sitio", "http://$sitio", "http://*.$sitio")
+
+    /** Lo rellena MainActivity: la página de [web] avisó de que algo cambió (ver ToqueAuto.senal). Hilo principal. */
+    @Volatile
+    var alSenalToque: ((WebView) -> Unit)? = null
+
+    /**
+     * Canal de la página hacia la app para el toque automático. Solo en los sitios con reglas de toque, solo la ventana principal
+     * y con un único mensaje sin contenido: la app no se fía de él (vuelve a buscar el elemento antes de tocar).
+     */
+    /** Orígenes con los que se registró el canal del aviso en cada pestaña (con webkit 1.11 no se puede quitar ni ampliar). */
+    private val canalToque = java.util.WeakHashMap<WebView, Set<String>>()
+
+    /** ¿Están todos los sitios con toque automático cubiertos por el canal de [web]? Si no, ToqueAuto consulta aunque el método sea «Aviso». */
+    fun canalToqueCompleto(web: WebView): Boolean {
+        val hoy = ReglasUsuario.hostsConToques().flatMap { reglasDeOrigen(it) }.toSet()
+        val reg = canalToque[web] ?: return hoy.isEmpty()
+        return reg.containsAll(hoy)
+    }
+
+    private fun instalarSenalToque(web: WebView, lista: MutableList<ScriptHandler>) {
+        val hosts = ReglasUsuario.hostsConToques()
+        if (hosts.isEmpty() || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        val js = leerTexto("toque_senal.js")
+        if (js.isBlank()) return
+        // El canal solo existe en las páginas de los sitios con reglas de toque (nunca «*»: así el resto de webs no ve ningún objeto de
+        // Optimo ni puede detectarlo). Se registra una vez por pestaña (con webkit 1.11 no se puede quitar ni ampliar): si luego se añade
+        // otro sitio, ToqueAuto consulta en esa pestaña (canalToqueCompleto) y las pestañas nuevas ya lo incluyen.
+        if (web !in canalToque) {
+            val origenes = hosts.flatMap { reglasDeOrigen(it) }.toSet()
+            try {
+                WebViewCompat.addWebMessageListener(web, NOMBRE_TOQUE, origenes) { vista, _, _, esPrincipal, _ ->
+                    if (esPrincipal) alSenalToque?.invoke(vista)
+                }
+                canalToque[web] = origenes
+            } catch (e: Exception) {
+                return
+            }
+        }
+        val cubiertos = canalToque[web] ?: emptySet()
+        for (h in hosts) {
+            if (!cubiertos.containsAll(reglasDeOrigen(h))) continue
+            try {
+                lista.add(WebViewCompat.addDocumentStartJavaScript(web, js, reglasDeOrigen(h)))
+            } catch (e: Exception) { }
+        }
+    }
+
+    /** Orígenes con los que se registró el canal de red de los scripts en cada pestaña (no se puede ampliar: webkit 1.11). */
+    private val canalRed = java.util.WeakHashMap<WebView, Set<String>>()
+
+    /**
+     * Canal de la página hacia la app para GM_xmlhttpRequest: solo en los sitios con un script que pida red y declare @connect; «*» solo si
+     * el usuario instaló a propósito un script global que lo pide (cada mensaje lleva el testigo del script y la app lo vuelve a comprobar).
+     * La app valida cada mensaje (testigo del script, @connect, sin red local); ver RedScripts. Si el sitio se añade luego a una pestaña
+     * que ya tenía el canal, hace falta una pestaña nueva.
+     */
+    private fun instalarCanalRed(web: WebView) {
+        if (web in canalRed || !WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        val hosts = RedScripts.hostsConRed()
+        if (hosts.isEmpty()) return
+        val origenes = hosts.flatMap { reglasDeOrigen(it) }.toSet()
+        try {
+            WebViewCompat.addWebMessageListener(web, "__optimoXhr", origenes) { vista, mensaje, origen, esPrincipal, respuesta ->
+                RedScripts.alMensaje(vista, mensaje.data, origen.host ?: "", esPrincipal, vista.settings.userAgentString) { r ->
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        try { respuesta.postMessage(r) } catch (e: Exception) { }
+                    }
+                }
+            }
+            canalRed[web] = origenes
+        } catch (e: Exception) { }
+    }
 
     /** (Re)instala los scripts de inicio en [web]; llamar al crear la pestaña y al cambiar ajustes. */
     fun instalar(web: WebView) {
@@ -331,6 +524,17 @@ class MotorAnuncios(contexto: Context, private val ajustes: Ajustes) {
                 lista.add(WebViewCompat.addDocumentStartJavaScript(web, js, reglasDeOrigen(h)))
             } catch (e: Exception) { }
         }
+        // Scripts propios por sitio (el origen de cada sitio cubre también sus subdominios) y los globales («*»: todas las páginas).
+        for (h in ReglasUsuario.hostsConScripts()) {
+            for (js in guionJs(ReglasUsuario.jsDe(h), true)) {
+                try {
+                    lista.add(WebViewCompat.addDocumentStartJavaScript(web, js, reglasDeOrigen(h)))
+                } catch (e: Exception) { }
+            }
+        }
+        // Toque automático: aviso de la página (una señal sin datos) solo en los sitios con reglas de toque.
+        instalarSenalToque(web, lista)
+        instalarCanalRed(web)
         // Reproducción en segundo plano: la página no se entera de que se oculta (solo en YouTube).
         val fondo = guionFondo()
         if (fondo != null) {
@@ -389,6 +593,7 @@ new MutationObserver(fix).observe(document.documentElement,{childList:true,subtr
             guion(reglas.tecnicasPara(host), host)?.let { web.evaluateJavascript(it, null) }
         }
         guionUsuario(host)?.let { web.evaluateJavascript(it, null) }
+        for (g in guionJs(ReglasUsuario.jsPara(host), true)) web.evaluateJavascript(g, null)
         if (FONDO_HOSTS.any { host == it || host.endsWith(".$it") }) {
             guionFondo()?.let { web.evaluateJavascript(it, null) }
         }
@@ -407,6 +612,9 @@ new MutationObserver(fix).observe(document.documentElement,{childList:true,subtr
             TecnicaAnuncios("skip", "Saltar anuncios (YouTube y webs configuradas)"),
             TecnicaAnuncios("css", "Ocultar huecos de anuncios (CSS)")
         )
+
+        /** Nombre del objeto que ve la página para avisar al toque automático. */
+        private const val NOMBRE_TOQUE = "__optimoToque"
 
         const val VAST_VACIO = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VAST version=\"3.0\"></VAST>"
         const val VMAP_VACIO = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><vmap:VMAP xmlns:vmap=\"http://www.iab.net/videosuite/vmap\" version=\"1.0\"></vmap:VMAP>"
