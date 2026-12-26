@@ -6,12 +6,16 @@ import android.os.Looper
 import android.widget.LinearLayout
 
 /** Lo que el panel de bloqueo necesita de MainActivity. */
-interface AnfitrionBloqueo {
+interface AnfitrionBloqueo : ConAviso, ConAnuncios {
     fun actualizarListas(forzarCompilar: Boolean)
     fun aplicarTecnicas()
-    fun reinstalarAnuncios()
-    fun avisar(texto: String)
     fun volverAProteccion()
+
+    /** Guarda en un archivo las reglas y ajustes propios de [sitio] para compartirlos. */
+    fun compartirReglasSitio(sitio: String)
+
+    /** Importa un archivo de reglas de un sitio; [alTerminar] se llama si se aplicó algo. */
+    fun importarReglasSitio(alTerminar: () -> Unit)
 }
 
 /**
@@ -165,6 +169,15 @@ class PanelBloqueo(
 
     private fun pintarReglas() {
         titulo(if (sitio == null) "Reglas añadidas" else "Reglas de " + sitio)
+        hoja.seccion("Compartir e importar")
+        if (sitio != null) {
+            hoja.fila("Compartir reglas de este sitio", "Archivo con sus reglas y ajustes, para otra persona que use Optimo", icono = "📤") {
+                g.compartirReglasSitio(sitio)
+            }
+        }
+        hoja.fila("Importar reglas de un sitio…", "Archivo que te han pasado; se añade sin pisar lo tuyo", icono = "📥") {
+            g.importarReglasSitio { repintar() }
+        }
         hoja.campo("Buscar en las reglas", consulta) { t ->
             consulta = t
             pintarListaReglas()
@@ -178,9 +191,12 @@ class PanelBloqueo(
             val q = consulta.trim().lowercase()
             val ocultar = ReglasUsuario.listaOcultar().filter { (sitio == null || it.host == sitio) && (q.isEmpty() || (it.host + " " + it.sel).lowercase().contains(q)) }
             val estilos = ReglasUsuario.listaCss().filter { (sitio == null || it.host == sitio) && (q.isEmpty() || (it.host + " " + it.nombre).lowercase().contains(q)) }
+            val scripts = ReglasUsuario.listaJs().filter { (sitio == null || it.host == sitio) && (q.isEmpty() || (it.host + " script " + it.titulo).lowercase().contains(q)) }
+            val urls = ReglasUsuario.listaUrls().filter { (sitio == null || it.sitio == sitio) && (q.isEmpty() || (it.sitio + " " + it.patron + " url").lowercase().contains(q)) }
+            val toques = ReglasUsuario.listaToques().filter { (sitio == null || it.host == sitio) && (q.isEmpty() || (it.host + " " + it.texto + " " + it.selector + " toque").lowercase().contains(q)) }
             val permisos = ReglasUsuario.listaPermisos().filter { (sitio == null || it.sitio == sitio) && (q.isEmpty() || (it.sitio + " " + it.dominio).lowercase().contains(q)) }
             val nDominios = if (sitio == null) ReglasUsuario.listaDominios().size else 0
-            if (ocultar.isEmpty() && estilos.isEmpty() && permisos.isEmpty() && nDominios == 0) {
+            if (ocultar.isEmpty() && estilos.isEmpty() && scripts.isEmpty() && urls.isEmpty() && toques.isEmpty() && permisos.isEmpty() && nDominios == 0) {
                 hoja.nota(if (q.isEmpty()) "Aún no has añadido reglas. Usa «Ocultar un elemento» en Aspecto o mantén pulsado un anuncio." else "Ninguna regla coincide.")
                 return@llenar
             }
@@ -205,6 +221,63 @@ class PanelBloqueo(
                             ReglasUsuario.quitarCss(r)
                             g.reinstalarAnuncios()
                             g.avisar("Estilo quitado. Recarga las páginas abiertas")
+                            repintar()
+                        }
+                    }
+                }
+            }
+            if (scripts.isNotEmpty()) {
+                hoja.seccion("Scripts · " + scripts.size)
+                for (r in scripts) {
+                    val lineas = r.js.lines().size
+                    hoja.interruptor(r.titulo, r.host + " · " + lineas + (if (lineas == 1) " línea" else " líneas"), r.activa) { v ->
+                        ReglasUsuario.activarJs(r, v)
+                        g.reinstalarAnuncios()
+                        g.avisar(if (v) "Script activado. Recarga la página" else "Script pausado. Recarga la página")
+                        repintar()
+                    }
+                    hoja.fila("Quitar «" + r.titulo + "»", r.host, "Quitar", aviso = true, icono = "🧩") {
+                        confirmar("Quitar script", "Se borrará el script «" + r.titulo + "» de " + r.host + ".", "Quitar") {
+                            ReglasUsuario.quitarJs(r)
+                            g.reinstalarAnuncios()
+                            g.avisar("Script quitado. Recarga las páginas abiertas")
+                            repintar()
+                        }
+                    }
+                }
+            }
+            if (urls.isNotEmpty()) {
+                hoja.seccion("URL bloqueadas · " + urls.size)
+                for (r in urls) {
+                    hoja.interruptor("Bloquear «" + r.patron + "»", r.sitio + " · lo que contenga ese texto", r.activa) { v ->
+                        ReglasUsuario.activarUrl(r, v)
+                        g.avisar(if (v) "Regla activada. Recarga la página" else "Regla pausada. Recarga la página")
+                        repintar()
+                    }
+                    hoja.fila("Quitar la regla de " + r.sitio, "«" + r.patron + "»", "Quitar", aviso = true) {
+                        confirmar("Quitar regla", "Dejará de bloquearse lo que contenga «" + r.patron + "» en " + r.sitio + ".", "Quitar") {
+                            ReglasUsuario.quitarUrl(r)
+                            g.avisar("Regla quitada. Recarga las páginas abiertas")
+                            repintar()
+                        }
+                    }
+                }
+            }
+            if (toques.isNotEmpty()) {
+                hoja.seccion("Toques automáticos · " + toques.size)
+                for (r in toques) {
+                    val que = if (r.texto.isNotEmpty()) "texto «" + r.texto + "»" else "selector " + r.selector
+                    hoja.interruptor("Tocar " + que, r.host + (if (r.texto.isNotEmpty() && r.selector.isNotEmpty()) " · " + r.selector else ""), r.activa) { v ->
+                        ReglasUsuario.activarToque(r, v)
+                        g.reinstalarAnuncios()
+                        g.avisar(if (v) "Toque automático activado" else "Toque automático pausado")
+                        repintar()
+                    }
+                    hoja.fila("Quitar el toque de " + r.host, que, "Quitar", aviso = true, icono = "👆") {
+                        confirmar("Quitar toque automático", "Optimo dejará de tocar solo ese elemento en " + r.host + ".", "Quitar") {
+                            ReglasUsuario.quitarToque(r)
+                            g.reinstalarAnuncios()
+                            g.avisar("Toque automático quitado")
                             repintar()
                         }
                     }
