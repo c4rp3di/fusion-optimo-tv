@@ -5,7 +5,7 @@ import android.os.Handler
 import android.os.Looper
 
 /** Lo que el panel de multimedia necesita de MainActivity. */
-interface AnfitrionMultimedia {
+interface AnfitrionMultimedia : ConMenu {
     fun descripcionMedia(magnet: Boolean): String
     fun elegirModoMedia(magnet: Boolean)
     fun nombresAudioPestanas(): List<String>
@@ -14,7 +14,6 @@ interface AnfitrionMultimedia {
     fun abrirBateria()
     fun probarVoz()
     fun abrirAjustesVoz()
-    fun volverAlMenu()
 }
 
 /**
