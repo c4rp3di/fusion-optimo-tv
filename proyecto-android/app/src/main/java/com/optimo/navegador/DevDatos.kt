@@ -169,6 +169,28 @@ object DevFormato {
         }
     }
 
+    /**
+     * Trozo de URL que sugiere «Bloquear URL»: el nombre del archivo sin extensión y sin el sufijo con hash que cambia en cada versión
+     * de la web (`ConstraintsModal-lpai5NADDAqLGxNW.js` → `ConstraintsModal-`). Sin hash reconocible, el nombre entero.
+     */
+    fun patronUrl(url: String): String {
+        val seg = try { Uri.parse(url).lastPathSegment } catch (e: Exception) { null }
+        if (seg.isNullOrEmpty()) return hostUrl(url)
+        val nombre = if (seg.contains('.')) seg.substringBeforeLast('.') else seg
+        for (i in 1 until nombre.length) {
+            val c = nombre[i]
+            if (c != '-' && c != '_' && c != '.') continue
+            if (pareceHash(nombre.substring(i + 1))) return nombre.substring(0, i + 1)
+        }
+        return nombre
+    }
+
+    private fun pareceHash(t: String): Boolean {
+        if (t.length < 6 || !t.any { it.isDigit() }) return false
+        if (t.all { it in '0'..'9' || it in 'a'..'f' }) return t.length >= 8
+        return t.any { it.isUpperCase() } && t.any { it.isLowerCase() }
+    }
+
     fun hostUrl(url: String): String = try { Uri.parse(url).host ?: "" } catch (e: Exception) { "" }
 
     fun cortar(s: String, n: Int): String = if (s.length > n) s.substring(0, n) + "…" else s
