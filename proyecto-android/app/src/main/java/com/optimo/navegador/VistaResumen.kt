@@ -258,7 +258,7 @@ class VistaResumen(
             val algoFalla = totalErrores > 0 || d.fallos.isNotEmpty()
             if (algoFalla && g.bloqueoActivo()) {
                 det.append("Si la página no funciona bien, puede ser por este bloqueo.")
-                acciones.add(chip("Pausar el bloqueo en este sitio") { g.pausarBloqueo() })
+                acciones.add(chip("Ver sin protección") { g.pausarBloqueo() })
             }
             c.addView(tarjeta(0, "Óptimo bloqueó " + d.bloqueadas + (if (d.bloqueadas == 1) " petición" else " peticiones") + " (anuncios y rastreadores)", det.toString().trim(), acciones), lpm(MATCH, WRAP, 0f, 0, 0, 0, 6))
             tarjetas++
