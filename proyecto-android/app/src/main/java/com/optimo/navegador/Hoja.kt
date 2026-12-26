@@ -511,6 +511,18 @@ class Hoja(private val act: Activity, private val paleta: Paleta, private val pr
         )
     }
 
+    /**
+     * Para formularios cuyo valor casi siempre se acepta tal cual (un nombre propuesto): no abre el teclado y ningún campo toma el
+     * foco al mostrarse (lo retiene la propia hoja). Al tocar un campo se edita con normalidad.
+     */
+    fun sinFocoInicial() {
+        teclado(false)
+        val r = raizVista ?: return
+        r.isFocusableInTouchMode = true
+        r.defaultFocusHighlightEnabled = false
+        r.requestFocus()
+    }
+
     /** Campo de texto de una línea con el estilo de Optimo. [alCambiar] se llama a cada pulsación. */
     fun campo(pista: String, inicial: String, uri: Boolean = false, alCambiar: ((String) -> Unit)? = null): EditText {
         val c = EditText(act)
@@ -1294,7 +1306,23 @@ class Hoja(private val act: Activity, private val paleta: Paleta, private val pr
     }
 
     /** Tarjeta de una operación en curso: título, detalle, barra de progreso (0–1000, o -1 si no se sabe) y un botón opcional. */
-    fun tarjetaProgreso(titulo: String, detalle: String, progreso: Int, boton: String?, alBoton: (() -> Unit)?) {
+    private fun pastillaTarjeta(t: String, color: Int, accion: () -> Unit): TextView {
+        val b = texto(t, 12f, color, true)
+        b.gravity = Gravity.CENTER
+        b.setPadding(dp(12), dp(8), dp(12), dp(8))
+        val fb = GradientDrawable()
+        fb.setColor(paleta.barra)
+        fb.cornerRadius = dp(16).toFloat()
+        b.background = fb
+        b.isClickable = true
+        b.setOnClickListener { accion() }
+        return b
+    }
+
+    fun tarjetaProgreso(
+        titulo: String, detalle: String, progreso: Int, boton: String?, alBoton: (() -> Unit)?,
+        boton2: String? = null, alBoton2: (() -> Unit)? = null
+    ) {
         val caja = LinearLayout(act)
         caja.orientation = LinearLayout.VERTICAL
         caja.setPadding(dp(12), dp(10), dp(12), dp(12))
@@ -1316,18 +1344,13 @@ class Hoja(private val act: Activity, private val paleta: Paleta, private val pr
         d.ellipsize = android.text.TextUtils.TruncateAt.END
         col.addView(d)
         fila.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        if (boton != null && alBoton != null) {
-            val b = texto(boton, 12f, paleta.advertencia, true)
-            b.gravity = Gravity.CENTER
-            b.setPadding(dp(12), dp(8), dp(12), dp(8))
-            val fb = GradientDrawable()
-            fb.setColor(paleta.barra)
-            fb.cornerRadius = dp(16).toFloat()
-            b.background = fb
-            b.isClickable = true
-            b.setOnClickListener { alBoton() }
-            fila.addView(b)
+        if (boton2 != null && alBoton2 != null) {
+            val b2 = pastillaTarjeta(boton2, paleta.acento, alBoton2)
+            val par = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            par.setMargins(0, 0, dp(6), 0)
+            fila.addView(b2, par)
         }
+        if (boton != null && alBoton != null) fila.addView(pastillaTarjeta(boton, paleta.advertencia, alBoton))
         caja.addView(fila)
         val barra = android.widget.ProgressBar(act, null, android.R.attr.progressBarStyleHorizontal)
         barra.max = 1000
