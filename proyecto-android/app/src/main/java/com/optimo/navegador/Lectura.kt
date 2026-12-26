@@ -55,13 +55,28 @@ object Lectura {
     }
 }
 
-/** Lectura en voz alta con el motor de síntesis de Android (sin dependencias). */
+/**
+ * Lectura en voz alta con el motor de síntesis de Android (sin dependencias). El texto llega en bloques (título, párrafos, ítems…):
+ * cada bloque se lee como uno o varios trozos y el lector avisa de qué bloque empieza ([alBloque]) y, si el motor lo permite
+ * (`onRangeStart`, API 26+), de la palabra que va diciendo ([alPalabra]). Los trozos se encolan de pocos en pocos para poder
+ * cambiar de sitio al instante (tocar otra palabra) sin tener cientos de frases pendientes en el motor.
+ */
 class LectorVoz(private val ctx: Context) {
+
+    private class Trozo(val bloque: Int, val base: Int, val texto: String)
+
+    private class Plan(val trozos: List<Trozo>, val idioma: String)
 
     private var tts: TextToSpeech? = null
     private var listo = false
-    private var pendiente: Pair<String, String>? = null
+    private var pendiente: Plan? = null
     private val principal = Handler(Looper.getMainLooper())
+
+    // Lectura en curso. Solo se toca desde el hilo principal; las respuestas del motor llegan por otro y se pasan con `principal`.
+    private var plan: Plan? = null
+    private var generacion = 0
+    private var siguiente = 0
+    private var encolados = 0
 
     @Volatile
     var hablando = false
@@ -73,37 +88,73 @@ class LectorVoz(private val ctx: Context) {
     /** Se llama (en el hilo principal) con el motivo si no se puede hablar. */
     var alFallo: ((String) -> Unit)? = null
 
+    /** Empieza a leerse el bloque (índice). */
+    var alBloque: ((Int) -> Unit)? = null
+
+    /** Se está diciendo la palabra [inicio, fin) del texto del bloque (solo si el motor informa de ello). */
+    var alPalabra: ((Int, Int, Int) -> Unit)? = null
+
     /** Velocidad y tono (1.0 = normal). */
     var velocidad: Float = 1f
     var tono: Float = 1f
 
-    fun leer(texto: String, idioma: String) {
+    // Por dónde va la lectura (bloque y posición en él): sirve para seguir donde se dejó tras una pausa.
+    private var bloqueActual = 0
+    private var posicionActual = 0
+
+    /** Bloque y posición de la última palabra (o trozo) que el motor empezó a decir. */
+    fun punto(): Pair<Int, Int> = Pair(bloqueActual, posicionActual)
+
+    fun leer(texto: String, idioma: String) = leerBloques(listOf(texto), 0, 0, idioma)
+
+    /** Lee desde el bloque [desde], a partir del carácter [posicion] de ese bloque, hasta el final. */
+    fun leerBloques(bloques: List<String>, desde: Int, posicion: Int, idioma: String) {
         parar()
+        bloqueActual = desde
+        posicionActual = posicion
+        val max = minOf(TextToSpeech.getMaxSpeechInputLength() - 100, 3000)
+        val trozos = ArrayList<Trozo>()
+        for (i in desde until bloques.size) {
+            for ((pos, t) in trocear(bloques[i], if (i == desde) posicion else 0, max)) trozos.add(Trozo(i, pos, t))
+        }
         hablando = true
-        val actual = tts
-        if (actual == null) {
-            pendiente = Pair(texto, idioma)
+        if (trozos.isEmpty()) {
+            terminar()
+            return
+        }
+        val nuevo = Plan(trozos, idioma)
+        if (tts == null) {
+            pendiente = nuevo
             tts = TextToSpeech(ctx.applicationContext) { estado ->
-                listo = estado == TextToSpeech.SUCCESS
-                val pend = pendiente
-                pendiente = null
-                if (listo && pend != null && hablando) {
-                    hablar(pend.first, pend.second)
-                } else if (!listo) {
-                    fallar("No se pudo iniciar la voz. Comprueba en «ajustes de voz de Android» que hay un motor de síntesis instalado")
+                principal.post {
+                    listo = estado == TextToSpeech.SUCCESS
+                    val pend = pendiente
+                    pendiente = null
+                    if (listo && pend != null && hablando) {
+                        empezar(pend)
+                    } else if (!listo) {
+                        // Se descarta el motor para que el próximo intento vuelva a crearlo (si no, quedaba muerto).
+                        try {
+                            tts?.shutdown()
+                        } catch (e: Exception) {
+                            // Ya cerrado.
+                        }
+                        tts = null
+                        fallar("No se pudo iniciar la voz. Comprueba en «ajustes de voz de Android» que hay un motor de síntesis instalado")
+                    }
                 }
             }
         } else if (listo) {
-            hablar(texto, idioma)
+            empezar(nuevo)
         } else {
-            pendiente = Pair(texto, idioma)
+            pendiente = nuevo
         }
     }
 
-    private fun hablar(texto: String, idioma: String) {
+    private fun empezar(p: Plan) {
         val t = tts ?: return
         try {
-            val loc = if (idioma.isNotBlank()) Locale.forLanguageTag(idioma) else Locale.getDefault()
+            val loc = if (p.idioma.isNotBlank()) Locale.forLanguageTag(p.idioma) else Locale.getDefault()
             t.setLanguage(if (t.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE) loc else Locale.getDefault())
         } catch (e: Exception) {
             // Se queda con el idioma por defecto.
@@ -114,30 +165,90 @@ class LectorVoz(private val ctx: Context) {
         } catch (e: Exception) {
             // Se queda con los valores por defecto.
         }
-        val trozos = trocear(texto, minOf(TextToSpeech.getMaxSpeechInputLength() - 100, 3000))
-        if (trozos.isEmpty()) {
-            terminar()
-            return
-        }
+        plan = p
+        siguiente = 0
+        encolados = 0
+        val g = ++generacion
         t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {}
+            override fun onStart(utteranceId: String?) {
+                val n = numero(utteranceId, g) ?: return
+                principal.post {
+                    val tz = if (g == generacion) plan?.trozos?.getOrNull(n) else null
+                    if (tz != null) {
+                        bloqueActual = tz.bloque
+                        posicionActual = tz.base
+                        alBloque?.invoke(tz.bloque)
+                    }
+                }
+            }
+
+            override fun onRangeStart(utteranceId: String?, start: Int, end: Int, frame: Int) {
+                val n = numero(utteranceId, g) ?: return
+                principal.post {
+                    val tz = if (g == generacion) plan?.trozos?.getOrNull(n) else null
+                    if (tz != null) {
+                        bloqueActual = tz.bloque
+                        posicionActual = tz.base + start
+                        alPalabra?.invoke(tz.bloque, tz.base + start, tz.base + end)
+                    }
+                }
+            }
 
             override fun onDone(utteranceId: String?) {
-                if (utteranceId == "ultimo") terminar()
+                val n = numero(utteranceId, g) ?: return
+                principal.post { if (g == generacion) trozoTerminado(n) }
             }
 
             @Suppress("OVERRIDE_DEPRECATION")
             override fun onError(utteranceId: String?) {
-                terminar()
+                onError(utteranceId, -1)
+            }
+
+            /** Un fallo del motor (voz sin descargar, voz que pide internet…) no acaba en silencio: se dice el motivo. */
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                if (numero(utteranceId, g) == null) return
+                principal.post {
+                    if (g == generacion && hablando) {
+                        fallar(
+                            when (errorCode) {
+                                -9 -> "Falta descargar los datos de la voz: instálalos en «Voz e idioma» de Ajustes de Android" // ERROR_NOT_INSTALLED_YET
+                                -6, -7 -> "La voz elegida necesita conexión a internet" // ERROR_NETWORK, ERROR_NETWORK_TIMEOUT
+                                else -> "La voz falló (código " + errorCode + "). Prueba otro motor en «Voz e idioma» de Ajustes de Android"
+                            }
+                        )
+                    }
+                }
             }
         })
-        for (i in trozos.indices) {
-            val r = t.speak(trozos[i], TextToSpeech.QUEUE_ADD, null, if (i == trozos.size - 1) "ultimo" else "p$i")
+        encolar()
+    }
+
+    /** Identificador «generación:número»: las respuestas de una lectura anterior (ya parada) se ignoran. */
+    private fun numero(id: String?, generacionEsperada: Int): Int? {
+        val partes = id?.split(':') ?: return null
+        if (partes.size != 2 || partes[0].toIntOrNull() != generacionEsperada) return null
+        return partes[1].toIntOrNull()
+    }
+
+    private fun encolar() {
+        val t = tts ?: return
+        val p = plan ?: return
+        while (hablando && siguiente < p.trozos.size && encolados < POR_DELANTE) {
+            val n = siguiente
+            val r = t.speak(p.trozos[n].texto, TextToSpeech.QUEUE_ADD, null, generacion.toString() + ":" + n)
             if (r != TextToSpeech.SUCCESS) {
                 fallar("La voz no pudo leer el texto. Revisa el motor de voz en los ajustes de Android")
                 return
             }
+            siguiente++
+            encolados++
         }
+    }
+
+    private fun trozoTerminado(n: Int) {
+        val p = plan ?: return
+        if (encolados > 0) encolados--
+        if (n >= p.trozos.size - 1) terminar() else encolar()
     }
 
     private fun fallar(motivo: String) {
@@ -151,12 +262,15 @@ class LectorVoz(private val ctx: Context) {
     private fun terminar() {
         if (!hablando) return
         hablando = false
+        plan = null
         principal.post { alTerminar?.invoke() }
     }
 
     fun parar() {
         hablando = false
         pendiente = null
+        plan = null
+        generacion++
         try {
             tts?.stop()
         } catch (e: Exception) {
@@ -176,35 +290,42 @@ class LectorVoz(private val ctx: Context) {
     }
 
     companion object {
-        /** Divide el texto en trozos de como mucho [max] caracteres, cortando por párrafos y, si hace falta, por frases. */
-        fun trocear(texto: String, max: Int): List<String> {
-            val res = ArrayList<String>()
-            val actual = StringBuilder()
-            fun volcar() {
-                if (actual.isNotBlank()) res.add(actual.toString().trim())
-                actual.setLength(0)
-            }
-            for (parrafo in texto.split('\n')) {
-                val p = parrafo.trim()
-                if (p.isEmpty()) continue
-                if (p.length > max) {
-                    volcar()
-                    for (frase in p.split(Regex("(?<=[.!?…])\\s+"))) {
-                        var f = frase
-                        while (f.length > max) {
-                            res.add(f.substring(0, max))
-                            f = f.substring(max)
+        /** Trozos que se mantienen encolados en el motor. */
+        private const val POR_DELANTE = 6
+
+        /**
+         * Trozos de [texto] a partir de la posición [desde], de como mucho [max] caracteres, cortando por frase o, si no hay,
+         * por espacio. Cada uno lleva su posición en [texto] (para saber dónde cae la palabra que dice el motor).
+         */
+        fun trocear(texto: String, desde: Int, max: Int): List<Pair<Int, String>> {
+            val res = ArrayList<Pair<Int, String>>()
+            var pos = desde.coerceIn(0, texto.length)
+            while (pos < texto.length) {
+                while (pos < texto.length && texto[pos].isWhitespace()) pos++
+                if (pos >= texto.length) break
+                var fin = minOf(texto.length, pos + max)
+                if (fin < texto.length) {
+                    var corte = -1
+                    var k = fin - 1
+                    while (k > pos) { // la última frase completa que quepa
+                        val c = texto[k - 1]
+                        if (texto[k].isWhitespace() && (c == '.' || c == '!' || c == '?' || c == '…')) {
+                            corte = k
+                            break
                         }
-                        if (actual.length + f.length + 1 > max) volcar()
-                        actual.append(f).append(' ')
+                        k--
                     }
-                    volcar()
-                } else {
-                    if (actual.length + p.length + 1 > max) volcar()
-                    actual.append(p).append('\n')
+                    if (corte < 0) { // sin final de frase: el último espacio
+                        k = fin - 1
+                        while (k > pos && !texto[k].isWhitespace()) k--
+                        if (k > pos) corte = k
+                    }
+                    if (corte > pos) fin = corte
                 }
+                val t = texto.substring(pos, fin).trimEnd()
+                if (t.isNotEmpty()) res.add(Pair(pos, t))
+                pos = fin
             }
-            volcar()
             return res
         }
     }
