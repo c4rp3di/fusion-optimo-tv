@@ -8,11 +8,9 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 /** Lo que las capas y el editor de CSS necesitan de MainActivity. */
-interface AnfitrionCapas {
+interface AnfitrionCapas : ConAviso, ConAnuncios {
     fun scriptMuros(): String
     fun aplicarCss(web: WebView, css: String)
-    fun reinstalarAnuncios()
-    fun avisar(texto: String)
 }
 
 /**
