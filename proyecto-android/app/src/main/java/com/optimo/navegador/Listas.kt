@@ -469,18 +469,19 @@ object ListasManager {
     private fun descargar(c: Context, a: Ajustes, lista: ListaDef): Boolean {
         if (!lista.url.startsWith("https://")) throw IllegalArgumentException("solo se admiten URL https")
         val destino = archivoLista(c, lista.id)
-        val conn = URL(lista.url).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 15000
-            conn.readTimeout = 30000
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "Optimo/1.2")
+        // Cada salto de una redirección se valida (https, host permitido, IP pública) y pasa por el proxy si lo hay.
+        val conn = DescargaSegura.abrir(lista.url, RedSegura.hostDe(lista.url), true, { false }) { cx, _ ->
+            cx.connectTimeout = 15000
+            cx.readTimeout = 30000
+            cx.setRequestProperty("User-Agent", "Optimo/1.2")
             if (destino.exists()) {
                 val etag = a.etag(lista.id)
                 val mod = a.modificado(lista.id)
-                if (etag != null) conn.setRequestProperty("If-None-Match", etag)
-                if (mod != null) conn.setRequestProperty("If-Modified-Since", mod)
+                if (etag != null) cx.setRequestProperty("If-None-Match", etag)
+                if (mod != null) cx.setRequestProperty("If-Modified-Since", mod)
             }
+        }
+        try {
             val codigo = conn.responseCode
             if (codigo == HttpURLConnection.HTTP_NOT_MODIFIED) return false
             if (codigo != HttpURLConnection.HTTP_OK) throw IllegalStateException("el servidor respondió $codigo")
