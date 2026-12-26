@@ -5,6 +5,8 @@ import android.app.DownloadManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -59,6 +61,13 @@ object ListaDescargas {
     fun iniciar(c: Context) {
         archivo = File(c.filesDir, "descargas.json")
         cargar()
+        // El descargador propio se prepara con la lista ya cargada y retoma lo que quedó a medias en cuanto la app está en marcha.
+        try {
+            MotorDescargas.iniciar(c.applicationContext, Ajustes(c.applicationContext))
+            Handler(Looper.getMainLooper()).postDelayed({ MotorDescargas.reanudarPendientes() }, 2500L)
+        } catch (e: Exception) {
+            // Sin descargador propio: las descargas nuevas usarían el gestor de Android.
+        }
     }
 
     fun todas(): List<RegistroDescarga> = synchronized(lock) { ArrayList(lista) }
@@ -123,7 +132,9 @@ object ListaDescargas {
 
 /** Estado de una descarga según el gestor de descargas de Android. */
 class EstadoDescarga(
-    val estado: Int, val total: Long, val actual: Long, val razon: Int, val uriLocal: String?
+    val estado: Int, val total: Long, val actual: Long, val razon: Int, val uriLocal: String?,
+    /** Nombre del archivo cuando se conoce de antemano (el descargador propio); si no, se saca de [uriLocal]. */
+    val nombre: String? = null
 ) {
     val enCurso: Boolean
         get() = estado == DownloadManager.STATUS_RUNNING || estado == DownloadManager.STATUS_PENDING || estado == DownloadManager.STATUS_PAUSED
@@ -131,10 +142,41 @@ class EstadoDescarga(
     val fallida: Boolean get() = estado == DownloadManager.STATUS_FAILED
 
     /** Nombre real del archivo en disco (el gestor puede haberlo cambiado, p. ej. «foto (1).jpg»). */
-    val nombreLocal: String? get() = uriLocal?.let { try { Uri.parse(it).lastPathSegment } catch (e: Exception) { null } }
+    val nombreLocal: String? get() = nombre ?: uriLocal?.let { try { Uri.parse(it).lastPathSegment } catch (e: Exception) { null } }
 }
 
-/** Consultas y acciones sobre el gestor de descargas de Android. */
+/** Texto corto para cada estado de espera o de fallo (el mismo para las descargas del gestor de Android y las del descargador propio). */
+object MotivosDescarga {
+    fun de(estado: Int, razon: Int): String = when (estado) {
+        DownloadManager.STATUS_PENDING -> "En cola"
+        DownloadManager.STATUS_PAUSED -> when (razon) {
+            DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "Esperando Wi-Fi"
+            DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "Sin conexión"
+            DownloadManager.PAUSED_WAITING_TO_RETRY -> "Reintentando"
+            else -> "En pausa"
+        }
+        DownloadManager.STATUS_FAILED -> when (razon) {
+            DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Sin espacio"
+            DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "El archivo ya existe"
+            DownloadManager.ERROR_FILE_ERROR -> "No se pudo escribir el archivo"
+            DownloadManager.ERROR_HTTP_DATA_ERROR -> "Error de red"
+            DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "Demasiadas redirecciones"
+            DownloadManager.ERROR_CANNOT_RESUME -> "No se pudo reanudar"
+            DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Almacenamiento no disponible"
+            RazonDescarga.SIN_CIFRAR -> "Dirección sin cifrar bloqueada"
+            RazonDescarga.RED_LOCAL -> "Dirección de la red local bloqueada"
+            RazonDescarga.NO_COMPATIBLE -> "Tipo de descarga no compatible"
+            401, 403 -> "Acceso denegado"
+            404 -> "No encontrado"
+            410 -> "El enlace ya no existe"
+            in 400..599 -> "Error del servidor ($razon)"
+            else -> "Error"
+        }
+        else -> ""
+    }
+}
+
+/** Consultas y acciones sobre las descargas: las del gestor de Android y las del descargador propio. */
 class GestorDescargas(private val ctx: Context) {
     private val dm = ctx.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
 
@@ -142,8 +184,15 @@ class GestorDescargas(private val ctx: Context) {
     fun consultar(ids: List<Long>): Map<Long, EstadoDescarga> {
         val r = HashMap<Long, EstadoDescarga>()
         if (ids.isEmpty()) return r
+        // Las del descargador de Optimo se consultan en él; las demás, en el gestor de Android.
+        val deAndroid = ArrayList<Long>()
+        for (id in ids) {
+            val e = MotorDescargas.estadoDe(id)
+            if (e != null) r[id] = e else deAndroid.add(id)
+        }
+        if (deAndroid.isEmpty()) return r
         try {
-            val consulta = DownloadManager.Query().setFilterById(*ids.toLongArray())
+            val consulta = DownloadManager.Query().setFilterById(*deAndroid.toLongArray())
             dm.query(consulta)?.use { c ->
                 val iId = c.getColumnIndex(DownloadManager.COLUMN_ID)
                 val iEstado = c.getColumnIndex(DownloadManager.COLUMN_STATUS)
@@ -164,42 +213,31 @@ class GestorDescargas(private val ctx: Context) {
         return r
     }
 
-    fun motivo(e: EstadoDescarga): String = when (e.estado) {
-        DownloadManager.STATUS_PENDING -> "En cola"
-        DownloadManager.STATUS_PAUSED -> when (e.razon) {
-            DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "Esperando Wi-Fi"
-            DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "Sin conexión"
-            DownloadManager.PAUSED_WAITING_TO_RETRY -> "Reintentando"
-            else -> "En pausa"
-        }
-        DownloadManager.STATUS_FAILED -> when (e.razon) {
-            DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Sin espacio"
-            DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "El archivo ya existe"
-            DownloadManager.ERROR_FILE_ERROR -> "No se pudo escribir el archivo"
-            DownloadManager.ERROR_HTTP_DATA_ERROR -> "Error de red"
-            DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "Demasiadas redirecciones"
-            DownloadManager.ERROR_CANNOT_RESUME -> "No se pudo reanudar"
-            DownloadManager.ERROR_DEVICE_NOT_FOUND -> "Almacenamiento no disponible"
-            401, 403 -> "Acceso denegado"
-            404 -> "No encontrado"
-            in 400..599 -> "Error del servidor (" + e.razon + ")"
-            else -> "Error"
-        }
-        else -> ""
-    }
+    fun motivo(e: EstadoDescarga): String = MotivosDescarga.de(e.estado, e.razon)
+
+    fun esPropia(id: Long): Boolean = MotorDescargas.contiene(id)
+
+    fun pausar(id: Long) = MotorDescargas.pausar(id)
+
+    fun reanudar(id: Long) = MotorDescargas.reanudar(id)
 
     /** Dirección con la que otras apps pueden leer el archivo. */
     private fun uriDe(r: RegistroDescarga): Uri? = try {
-        if (r.local) Uri.parse(r.ubicacion) else dm.getUriForDownloadedFile(r.id)
+        val propia = MotorDescargas.uriAbrir(r.id)
+        if (propia != null) Uri.parse(propia) else if (r.local) Uri.parse(r.ubicacion) else dm.getUriForDownloadedFile(r.id)
     } catch (e: Exception) {
         null
     }
 
-    private fun tipo(r: RegistroDescarga): String {
-        if (r.local) return if (r.mime.isNotEmpty()) r.mime else "*/*"
+    /** El tipo que dijo el servidor (o el que se anotó), tal cual; vacío si no se sabe. */
+    private fun declarado(r: RegistroDescarga): String {
+        if (r.local || MotorDescargas.contiene(r.id)) return r.mime
         val t = try { dm.getMimeTypeForDownloadedFile(r.id) } catch (e: Exception) { null }
-        return if (!t.isNullOrEmpty()) t else if (r.mime.isNotEmpty()) r.mime else "*/*"
+        return if (!t.isNullOrEmpty()) t else r.mime
     }
+
+    /** El tipo con el que se abre o se comparte: el declarado si sirve; si es genérico, el de la extensión. */
+    private fun tipo(r: RegistroDescarga): String = AbrirArchivo.tipoPara(r.nombre, declarado(r))
 
     /** Si un archivo guardado desde una aplicación web sigue existiendo. */
     fun existeLocal(r: RegistroDescarga): Boolean = try {
@@ -215,15 +253,7 @@ class GestorDescargas(private val ctx: Context) {
     /** Abre el archivo con la app que corresponda; con [elegir] muestra siempre el selector de apps. */
     fun abrir(r: RegistroDescarga, elegir: Boolean): Boolean {
         val u = uriDe(r) ?: return false
-        return try {
-            val i = Intent(Intent.ACTION_VIEW)
-            i.setDataAndType(u, tipo(r))
-            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            ctx.startActivity(if (elegir) Intent.createChooser(i, "Abrir con").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) else i)
-            true
-        } catch (e: Exception) {
-            false
-        }
+        return AbrirArchivo.abrir(ctx, u, r.nombre, declarado(r), elegir)
     }
 
     fun compartir(lista: List<RegistroDescarga>): Boolean {
@@ -245,7 +275,8 @@ class GestorDescargas(private val ctx: Context) {
     /** Cancela la descarga si sigue en curso y borra el archivo (o lo que lleve descargado). */
     fun borrarArchivo(r: RegistroDescarga) {
         try {
-            if (r.local) ctx.contentResolver.delete(Uri.parse(r.ubicacion), null, null) else dm.remove(r.id)
+            if (MotorDescargas.contiene(r.id)) MotorDescargas.cancelar(r.id, true)
+            else if (r.local) ctx.contentResolver.delete(Uri.parse(r.ubicacion), null, null) else dm.remove(r.id)
         } catch (e: Exception) {
             // Ya no existía.
         }
@@ -261,7 +292,7 @@ fun confirmarDescarga(
     alAceptar: (String) -> Unit
 ) {
     val h = Hoja(act, paleta, privada)
-    h.teclado(true)
+    h.sinFocoInicial() // el nombre propuesto casi siempre se acepta: sin teclado hasta que toques el campo
     h.encabezado("Descargar archivo")
     h.parrafo("De " + host + (if (mime.isNotEmpty()) " · " + mime else "") + (if (tamano > 0L) " · " + formatoTamano(tamano) else ""))
     h.etiqueta("Nombre")
@@ -274,5 +305,4 @@ fun confirmarDescarga(
     }
     h.boton("Cancelar") { h.cerrar() }
     h.mostrar()
-    campo.requestFocus()
 }
