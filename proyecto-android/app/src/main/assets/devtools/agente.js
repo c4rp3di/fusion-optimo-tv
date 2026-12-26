@@ -5,6 +5,24 @@
     if (window.__optimoDev) return;
   } catch (e) { return; }
 
+  // Librerías como Prototype.js redefinen Array.prototype.toJSON y devuelven un TEXTO en vez de la lista: cada lista dentro de un
+  // JSON.stringify llegaría a la app como un texto con comillas y rompería su lectura. Dentro del agente se usa esta versión, que
+  // quita ese método solo mientras convierte y lo devuelve después.
+  var JSON = (function (R) {
+    return {
+      parse: function () { return R.parse.apply(R, arguments); },
+      stringify: function () {
+        var a = Array.prototype.toJSON, hay = typeof a === 'function';
+        try {
+          if (hay) Array.prototype.toJSON = undefined;
+          return R.stringify.apply(R, arguments);
+        } finally {
+          if (hay) Array.prototype.toJSON = a;
+        }
+      }
+    };
+  })(window.JSON);
+
   var NONCE = '__NONCE__';
   var MARCA = '\u2063' + NONCE + '\u2063';
   var MAX = 500;
@@ -391,7 +409,7 @@
     return w ? (w.deref() || null) : null;
   }
   function propio(c) {
-    return c.nodeType === 1 && ((c.hasAttribute && c.hasAttribute('data-optimo-dev')) || c.id === '__optimo_dev_css');
+    return c.nodeType === 1 && ((c.hasAttribute && c.hasAttribute('data-optimo-dev')) || c.id === '__optimo_dev_css' || c.id === '__optimo_dev_extras');
   }
   function abrir(c) {
     var s = '<' + c.localName, at = c.attributes, n = Math.min(at.length, 6);
@@ -478,28 +496,25 @@
   try { new PerformanceObserver(function (l) { var e = l.getEntries(); if (e.length) lcpMs = Math.round(e[e.length - 1].startTime); }).observe({ type: 'largest-contentful-paint', buffered: true }); } catch (e) { }
   try { new PerformanceObserver(function (l) { l.getEntries().forEach(function (x) { if (!x.hadRecentInput) clsVal += x.value; }); }).observe({ type: 'layout-shift', buffered: true }); } catch (e) { }
   function cuentaSel(s) { try { return document.querySelectorAll(s).length; } catch (e) { return 0; } }
-  // Selector corto y estable (id o clases; posicional si no hay otra forma): el que se guarda en las reglas del sitio.
-  function selEstable(n0, posicional) {
-    var p = [], m = n0;
-    for (var d = 0; m && m.nodeType === 1 && m !== document.body && m !== document.documentElement && d < (posicional ? 12 : 5); d++, m = m.parentElement) {
-      var t = m.localName;
-      if (m.id && !/\d{4,}/.test(m.id)) { p.unshift(t + '#' + esc(m.id)); break; }
-      var cl = posicional ? [] : (typeof m.className === 'string' ? m.className : '').trim().split(/\s+/).filter(function (c) { return c && !/\d{3,}/.test(c); }).slice(0, 2);
-      if (cl.length) { t += '.' + cl.map(esc).join('.'); }
-      else { var k = 1, s2 = m; while ((s2 = s2.previousElementSibling)) { if (s2.localName === m.localName) k++; } t += ':nth-of-type(' + k + ')'; }
-      p.unshift(t);
-      if (!posicional && cuentaSel(p.join('>')) === 1) break;
-    }
-    return p.join('>');
-  }
+  // Selector corto y estable: el mismo algoritmo que usa «Personalizar este sitio» (assets/comun/selector_estable.js, lo inserta la app).
+  var selCompartido = /*__SELECTOR_ESTABLE__*/null;
+  function selFinal(n, unico) { try { return selCompartido ? selCompartido(n, !!unico) : { sel: '', n: 0 }; } catch (e) { return { sel: '', n: 0 }; } }
   function selGuardar(i) {
     var n = nodo(i);
     if (!n || n.nodeType !== 1) return JSON.stringify({ err: 'Selecciona un elemento (no un nodo de texto)' });
     if (n === document.documentElement || n === document.body) return JSON.stringify({ err: 'No se guardan reglas sobre <html> ni <body>' });
-    var s = selEstable(n, false), c = cuentaSel(s);
-    if (c > 6) { s = selEstable(n, true); c = cuentaSel(s); }
+    var r = selFinal(n), s = r.sel, c = r.n;
     if (!s) return JSON.stringify({ err: 'No se pudo construir un selector' });
     return JSON.stringify({ sel: s, n: c, tag: n.localName });
+  }
+  // Datos para una regla de «Toque automático»: el texto del elemento (lo que se ve) y un selector estable.
+  function toqueInfo(i) {
+    var n = nodo(i);
+    if (!n || n.nodeType !== 1) return JSON.stringify({ err: 'Selecciona un elemento (no un nodo de texto)' });
+    if (n === document.documentElement || n === document.body) return JSON.stringify({ err: 'Elige un elemento concreto, no <html> ni <body>' });
+    var t = (n.textContent || n.value || n.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    var r = selFinal(n), s = r.sel, c = r.n;
+    return JSON.stringify({ texto: t.slice(0, 120), sel: s || '', n: c, tag: n.localName });
   }
   function xpath(i) {
     var n = nodo(i);
@@ -532,6 +547,7 @@
     for (k in b) {
       if (a[k] !== b[k]) { (cambios[i] || (cambios[i] = {}))[k] = b[k]; hay = true; }
     }
+    if (hay) pintarExtras();
     return hay;
   }
   // Lo que se guardaría: selector estable + los estilos cambiados (con !important para ganar a los de la página).
@@ -539,20 +555,129 @@
     var n = nodo(i);
     if (!n || n.nodeType !== 1) return JSON.stringify({ err: 'Selecciona un elemento (no un nodo de texto)' });
     if (n === document.documentElement || n === document.body) return JSON.stringify({ err: 'No se guardan reglas sobre <html> ni <body>' });
-    var sel = selEstable(n, false), c = cuentaSel(sel);
-    if (c > 6) { sel = selEstable(n, true); c = cuentaSel(sel); }
+    var r = selDe(n, i), sel = r.sel, c = r.n;
     if (!sel) return JSON.stringify({ err: 'No se pudo construir un selector' });
-    var props = cambios[i] || {}, partes = [], k;
+    var props = cambios[i] || {}, partes = [], k, reglas = [];
     for (k in props) partes.push(k + ':' + props[k] + '!important');
-    return JSON.stringify({ sel: sel, n: c, tag: n.localName, props: props, css: partes.length ? sel + '{' + partes.join(';') + '}' : '' });
+    if (partes.length) reglas.push(sel + '{' + partes.join(';') + '}');
+    var ex = (extras[i] || []).map(function (t) { return t.split('§').join(sel); });
+    for (k = 0; k < ex.length; k++) reglas.push(ex[k]);
+    return JSON.stringify({ sel: sel, n: c, parecidos: selFinal(n).n, ambito: ambito[i] === 'este' ? 'este' : 'todos', tag: n.localName, props: props, extras: ex, css: reglas.join('\n') });
   }
-  function olvidar(i) { delete cambios[i]; delete bases[i]; return 'ok'; }
+  // Atajos que afectan también a los hijos (p. ej. «fondo oscuro, texto claro»): plantillas con § en lugar del selector del elemento.
+  var extras = {};
+  // Ámbito de lo que se guarda: 'todos' los elementos que casan con el selector corto (lo normal) o 'este' solo.
+  var ambito = {};
+  function selDe(n, i) { return selFinal(n, ambito[i] === 'este'); }
+  // Historial por elemento: cada paso es una foto (style en línea, cambios guardables y atajos) tomada antes de un cambio.
+  var hist = {}, enHist = 0;
+  function foto(i) {
+    var n = nodo(i);
+    return JSON.stringify({ st: (n && n.hasAttribute && n.hasAttribute('style')) ? n.getAttribute('style') : null, cam: cambios[i] || null, ex: extras[i] || null });
+  }
+  function pushHist(i, antes) {
+    if (foto(i) === antes) return;
+    var h = hist[i] || (hist[i] = { p: [], r: [] });
+    h.p.push(antes);
+    if (h.p.length > 100) h.p.shift();
+    h.r = [];
+  }
+  function conHist(i, fn) {
+    if (enHist > 0) return fn();
+    var antes = foto(i);
+    enHist++;
+    try { return fn(); } finally { enHist--; pushHist(i, antes); }
+  }
+  function restaurarFoto(i, js) {
+    var f = JSON.parse(js), n = nodo(i);
+    if (n && n.nodeType === 1) { if (f.st === null) n.removeAttribute('style'); else n.setAttribute('style', f.st); }
+    if (f.cam) cambios[i] = f.cam; else delete cambios[i];
+    if (f.ex) extras[i] = f.ex; else delete extras[i];
+    pintarExtras();
+    if (rz && rz.id === i) { rz.hAplicados = (f.ex || []).indexOf(HIJOS[0]) >= 0; leerT(); }
+  }
+  function deshacerPaso(i) {
+    try {
+      var h = hist[i];
+      if (!h || !h.p.length) return 'nada';
+      h.r.push(foto(i));
+      restaurarFoto(i, h.p.pop());
+      return 'ok';
+    } catch (e) { return 'Error: ' + e.message; }
+  }
+  function rehacerPaso(i) {
+    try {
+      var h = hist[i];
+      if (!h || !h.r.length) return 'nada';
+      h.p.push(foto(i));
+      restaurarFoto(i, h.r.pop());
+      return 'ok';
+    } catch (e) { return 'Error: ' + e.message; }
+  }
+  function histEstado(i) { var h = hist[i]; return JSON.stringify({ p: h ? h.p.length : 0, r: h ? h.r.length : 0 }); }
+  function ambitoSet(i, v) { ambito[i] = v === 'este' ? 'este' : 'todos'; pintarExtras(); return 'ok'; }
+  function pintarExtras() {
+    var css = '', ids = {}, k, j;
+    for (k in extras) ids[k] = 1;
+    for (k in cambios) ids[k] = 1;
+    for (k in ids) {
+      var n = nodo(+k);
+      if (!n || n.nodeType !== 1) continue;
+      var sel = selDe(n, +k).sel;
+      if (!sel) continue;
+      if (extras[k]) for (j = 0; j < extras[k].length; j++) css += extras[k][j].split('§').join(sel) + '\n';
+      // Con «todos los parecidos» el cambio se ve también en los demás elementos que casan (el propio ya lo lleva en línea).
+      if (cambios[k] && ambito[k] !== 'este') {
+        var ps = [], q;
+        for (q in cambios[k]) ps.push(q + ':' + cambios[k][q] + '!important');
+        if (ps.length) css += sel + '{' + ps.join(';') + '}\n';
+      }
+    }
+    var st = document.getElementById('__optimo_dev_extras');
+    if (!st) {
+      st = document.createElement('style');
+      st.id = '__optimo_dev_extras';
+      (document.head || document.documentElement).appendChild(st);
+    }
+    st.textContent = css;
+  }
+  function extraAdd(i, plantilla) {
+    try {
+      var n = nodo(i);
+      if (!n || n.nodeType !== 1) return 'El elemento ya no existe';
+      if (!selDe(n, i).sel) return 'No se pudo construir un selector';
+      conHist(i, function () {
+        var l = extras[i] || (extras[i] = []);
+        if (l.indexOf(plantilla) < 0) l.push(plantilla);
+        pintarExtras();
+      });
+      return 'ok';
+    } catch (e) { return 'Error: ' + e.message; }
+  }
+  function extraQuitar(i, plantilla) {
+    conHist(i, function () {
+      var l = extras[i], k = l ? l.indexOf(plantilla) : -1;
+      if (k >= 0) { l.splice(k, 1); if (!l.length) delete extras[i]; pintarExtras(); }
+    });
+  }
+  function olvidar(i) {
+    delete cambios[i]; delete bases[i]; delete hist[i]; delete ambito[i];
+    if (extras[i]) delete extras[i];
+    pintarExtras();
+    if (rz && rz.id === i) rz.hAplicados = false;
+    return 'ok';
+  }
   function deshacerEstilos(i) {
     try {
       var n = nodo(i);
       if (!n || n.nodeType !== 1) return 'El elemento ya no existe';
-      if (i in bases) { if (bases[i] === null) n.removeAttribute('style'); else n.setAttribute('style', bases[i]); }
-      delete cambios[i]; delete bases[i];
+      conHist(i, function () {
+        if (i in bases) { if (bases[i] === null) n.removeAttribute('style'); else n.setAttribute('style', bases[i]); }
+        delete cambios[i];
+        delete extras[i];
+        pintarExtras();
+      });
+      if (rz && rz.id === i) { rz.hAplicados = false; rz.tocado = false; rz.posCheck = false; leerT(); }
       return 'ok';
     } catch (e) { return 'Error: ' + e.message; }
   }
@@ -630,6 +755,424 @@
     return JSON.stringify({ inline: el.getAttribute('style') || '', reglas: reglas.slice(0, 80), bloq: bloq, comp: comp });
   }
 
+
+  // ---------------------------------------------------------------- Redimensionar y mover con asas sobre la página
+  // Dos modos: «tam» cambia width/height (el contenido se recoloca dentro de la nueva caja) y «esc» escala el elemento entero
+  // (los hijos siguen exactamente a su contenedor). Mover usa translate, que arrastra a todos los descendientes.
+  var rz = null;
+  var HIJOS = [
+    '§ > *{max-width:100%!important;box-sizing:border-box!important}',
+    '§ img,§ video{max-width:100%!important;height:auto!important}',
+    '§ canvas,§ svg,§ iframe{max-width:100%!important}'
+  ];
+  var indiv = false;
+  try { indiv = !!(window.CSS && CSS.supports && CSS.supports('translate', '1px 1px') && CSS.supports('scale', '1 1')); } catch (e) { }
+
+  function numerosDe(v) { return (String(v || '').match(/-?[\d.]+/g) || []).map(parseFloat); }
+  // Lee el desplazamiento y la escala que el elemento ya tiene (para seguir desde ahí).
+  function leerT() {
+    var cs = getComputedStyle(rz.n);
+    rz.tx = 0; rz.ty = 0; rz.sx = 1; rz.sy = 1;
+    rz.bt = (cs.transform && cs.transform !== 'none') ? cs.transform : '';
+    if (indiv) {
+      var t = numerosDe(cs.translate), c = numerosDe(cs.scale);
+      rz.tx = t[0] || 0; rz.ty = t[1] || 0;
+      if (c.length) { rz.sx = c[0]; rz.sy = c.length > 1 ? c[1] : c[0]; }
+    }
+  }
+  function fijarT() {
+    var n = rz.n;
+    rz.usaT = true;
+    if (indiv) {
+      n.style.setProperty('translate', rz.tx + 'px ' + rz.ty + 'px', 'important');
+      if (rz.sx !== 1 || rz.sy !== 1 || rz.escalado) {
+        n.style.setProperty('scale', rz.sx + ' ' + rz.sy, 'important');
+        n.style.setProperty('transform-origin', '0 0', 'important');
+      }
+    } else {
+      n.style.setProperty('transform', 'translate(' + rz.tx + 'px,' + rz.ty + 'px) scale(' + rz.sx + ',' + rz.sy + ') ' + rz.bt, 'important');
+      if (rz.sx !== 1 || rz.sy !== 1 || rz.escalado) n.style.setProperty('transform-origin', '0 0', 'important');
+    }
+  }
+  function aplicarHijos() {
+    if (rz.hAplicados) return;
+    for (var k = 0; k < HIJOS.length; k++) extraAdd(rz.id, HIJOS[k]);
+    rz.hAplicados = true;
+  }
+  function quitarHijos() {
+    for (var k = 0; k < HIJOS.length; k++) extraQuitar(rz.id, HIJOS[k]);
+    rz.hAplicados = false;
+  }
+  function tieneAbsolutos(n) {
+    var l = n.querySelectorAll('*'), m = Math.min(l.length, 600);
+    for (var k = 0; k < m; k++) { try { if (getComputedStyle(l[k]).position === 'absolute') return true; } catch (e) { } }
+    return false;
+  }
+  // Ancho del bloque contenedor, para expresar el ancho en %.
+  function refAncho(n) {
+    var cs = getComputedStyle(n), de = document.documentElement;
+    if (cs.position === 'fixed') return de.clientWidth;
+    if (cs.position === 'absolute') {
+      var op = n.offsetParent;
+      return (!op || op === document.body || op === de) ? de.clientWidth : op.clientWidth;
+    }
+    var pe = n.parentElement;
+    if (!pe) return de.clientWidth;
+    var ps = getComputedStyle(pe);
+    return pe.clientWidth - (parseFloat(ps.paddingLeft) || 0) - (parseFloat(ps.paddingRight) || 0);
+  }
+  function tamano(w, h) {
+    var n = rz.n, cs = getComputedStyle(n);
+    function P(k, v) { n.style.setProperty(k, v, 'important'); }
+    if (cs.display === 'inline') P('display', 'inline-block');
+    P('box-sizing', 'border-box');
+    var ref = rz.unidad === '%' ? refAncho(n) : 0;
+    P('width', ref > 0 ? (Math.round(w / ref * 1000) / 10) + '%' : Math.round(w) + 'px');
+    P('height', Math.round(h) + 'px');
+    cs = getComputedStyle(n);
+    // Que ni un mínimo ni un máximo de la página impidan el tamaño pedido.
+    if (cs.minWidth === 'auto' || cs.minWidth.indexOf('%') >= 0 || parseFloat(cs.minWidth) > w) P('min-width', '0');
+    if (cs.minHeight === 'auto' || cs.minHeight.indexOf('%') >= 0 || parseFloat(cs.minHeight) > h) P('min-height', '0');
+    if (cs.maxWidth !== 'none' && (cs.maxWidth.indexOf('%') >= 0 || parseFloat(cs.maxWidth) < w)) P('max-width', 'none');
+    if (cs.maxHeight !== 'none' && (cs.maxHeight.indexOf('%') >= 0 || parseFloat(cs.maxHeight) < h)) P('max-height', 'none');
+    var pe = n.parentElement;
+    if (pe && /flex/.test(getComputedStyle(pe).display)) P('flex', 'none');
+    // Si el % no da el ancho pedido (p. ej. dentro de una rejilla) se queda en px.
+    if (ref > 0 && Math.abs(n.getBoundingClientRect().width / (rz.sx || 1) - w) > 2) P('width', Math.round(w) + 'px');
+    if (!rz.posCheck) {
+      rz.posCheck = true;
+      // Los hijos con position:absolute deben medirse contra esta caja, no contra otro ancestro.
+      if (getComputedStyle(n).position === 'static' && tieneAbsolutos(n)) P('position', 'relative');
+    }
+    if (rz.hijos) aplicarHijos();
+    rz.tocado = true;
+  }
+  // Pone el elemento en la caja [c] (coordenadas de la ventana) según el modo; la posición se corrige midiendo.
+  function aplicarCaja(c, a, soloMover) {
+    // Los elementos en línea no admiten transform ni tamaño: se vuelven inline-block (se ven igual).
+    if (getComputedStyle(rz.n).display === 'inline') rz.n.style.setProperty('display', 'inline-block', 'important');
+    if (soloMover) {
+      rz.tx = a.tx + (c.l - a.l); rz.ty = a.ty + (c.t - a.t);
+      fijarT();
+      return;
+    }
+    if (rz.modo === 'esc') {
+      rz.sx = a.sx * c.w / (a.w || 1); rz.sy = a.sy * c.h / (a.h || 1);
+      rz.escalado = true; rz.tocado = true;
+      fijarT();
+    } else {
+      tamano(c.w / (rz.sx || 1), c.h / (rz.sy || 1));
+    }
+    for (var k = 0; k < 2; k++) {
+      var r = rz.n.getBoundingClientRect();
+      rz.tx += c.l - r.left; rz.ty += c.t - r.top;
+      fijarT();
+    }
+  }
+  function cajaDe(tipo, a, dx, dy) {
+    var l = a.l, t = a.t, w = a.w, h = a.h, MIN = 8;
+    if (tipo === 'mv') return { l: a.l + dx, t: a.t + dy, w: w, h: h };
+    var E = tipo.indexOf('e') >= 0, O = tipo.indexOf('w') >= 0, N = tipo.indexOf('n') >= 0, S = tipo.indexOf('s') >= 0;
+    if (E) w = a.w + dx;
+    if (O) w = a.w - dx;
+    if (S) h = a.h + dy;
+    if (N) h = a.h - dy;
+    w = Math.max(MIN, w); h = Math.max(MIN, h);
+    if (rz.prop) {
+      var rw = w / (a.w || 1), rh = h / (a.h || 1), hor = E || O, ver = N || S;
+      var k = (hor && ver) ? (Math.abs(rw - 1) >= Math.abs(rh - 1) ? rw : rh) : (hor ? rw : rh);
+      w = Math.max(MIN, a.w * k); h = Math.max(MIN, a.h * k);
+    }
+    if (O) l = a.l + a.w - w;   // el borde contrario no se mueve
+    if (N) t = a.t + a.h - h;
+    return { l: l, t: t, w: w, h: h };
+  }
+  // Líneas a las que se pega el imán: bordes y centro de la pantalla, del contenedor y de los hermanos.
+  function lineasDe(n) {
+    var X = [0, innerWidth / 2, innerWidth], Y = [0, innerHeight / 2, innerHeight];
+    function de(r) { X.push(r.left, r.right, (r.left + r.right) / 2); Y.push(r.top, r.bottom, (r.top + r.bottom) / 2); }
+    var pe = n.parentElement;
+    if (pe && pe !== document.body && pe !== document.documentElement) de(pe.getBoundingClientRect());
+    var hs = pe ? pe.children : [], m = Math.min(hs.length, 60);
+    for (var k = 0; k < m; k++) {
+      var e = hs[k];
+      if (e === n || (e.hasAttribute && e.hasAttribute('data-optimo-dev'))) continue;
+      var r = e.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) de(r);
+    }
+    return { x: X, y: Y };
+  }
+  var IMAN = 6;   // px: imán suave, solo atrae de muy cerca
+  function mejorLinea(vals, lineas) {
+    var bd = null, bl = null;
+    for (var a = 0; a < vals.length; a++) for (var b = 0; b < lineas.length; b++) {
+      var d = lineas[b] - vals[a];
+      if (Math.abs(d) <= IMAN && (bd === null || Math.abs(d) < Math.abs(bd))) { bd = d; bl = lineas[b]; }
+    }
+    return bd === null ? null : { d: bd, l: bl };
+  }
+  function pegar(tipo, c, lineas) {
+    var gx = null, gy = null, mvT = tipo === 'mv';
+    var E = tipo.indexOf('e') >= 0, O = tipo.indexOf('w') >= 0, N = tipo.indexOf('n') >= 0, S = tipo.indexOf('s') >= 0;
+    if (mvT || E || O) {
+      var bx = mejorLinea(mvT ? [c.l, c.l + c.w / 2, c.l + c.w] : (E ? [c.l + c.w] : [c.l]), lineas.x);
+      if (bx) { gx = bx.l; if (mvT) c.l += bx.d; else if (E) c.w = Math.max(8, c.w + bx.d); else { c.l += bx.d; c.w = Math.max(8, c.w - bx.d); } }
+    }
+    if (mvT || N || S) {
+      var by = mejorLinea(mvT ? [c.t, c.t + c.h / 2, c.t + c.h] : (S ? [c.t + c.h] : [c.t]), lineas.y);
+      if (by) { gy = by.l; if (mvT) c.t += by.d; else if (S) c.h = Math.max(8, c.h + by.d); else { c.t += by.d; c.h = Math.max(8, c.h - by.d); } }
+    }
+    guias(gx, gy);
+    return c;
+  }
+  function guias(gx, gy) {
+    var o = rz && rz.ov;
+    if (!o) return;
+    o.gx.style.display = gx === null ? 'none' : 'block';
+    if (gx !== null) { o.gx.style.left = gx + 'px'; o.gx.style.height = innerHeight + 'px'; }
+    o.gy.style.display = gy === null ? 'none' : 'block';
+    if (gy !== null) { o.gy.style.top = gy + 'px'; o.gy.style.width = innerWidth + 'px'; }
+  }
+  function asa(tipo, el) {
+    var act = null;
+    el.addEventListener('pointerdown', function (e) {
+      if (!rz) return;
+      e.preventDefault(); e.stopPropagation();
+      try { el.setPointerCapture(e.pointerId); } catch (x) { }
+      var r = rz.n.getBoundingClientRect();
+      guardarBase(rz.id, rz.n);
+      act = { fotoAntes: foto(rz.id), lineas: rz.iman ? lineasDe(rz.n) : null, x: e.clientX, y: e.clientY, l: r.left, t: r.top, w: r.width, h: r.height, tx: rz.tx, ty: rz.ty, sx: rz.sx, sy: rz.sy, antes: rz.n.style.cssText, pid: e.pointerId };
+    }, false);
+    el.addEventListener('pointermove', function (e) {
+      if (!act || !rz) return;
+      e.preventDefault(); e.stopPropagation();
+      var c = cajaDe(tipo, act, e.clientX - act.x, e.clientY - act.y);
+      if (rz.iman && !rz.prop && act.lineas) c = pegar(tipo, c, act.lineas); else guias(null, null);
+      // Durante el arrastre no se anotan pasos sueltos: al soltar queda un único paso en el historial.
+      enHist++;
+      try { aplicarCaja(c, act, tipo === 'mv'); } finally { enHist--; }
+    }, false);
+    function fin(e) {
+      if (!act) return;
+      var a = act; act = null;
+      try { el.releasePointerCapture(a.pid); } catch (x) { }
+      guias(null, null);
+      if (rz) { registrarDiff(rz.id, a.antes, rz.n.style.cssText); pushHist(rz.id, a.fotoAntes); }
+    }
+    el.addEventListener('pointerup', fin, false);
+    el.addEventListener('pointercancel', fin, false);
+  }
+  function ovCrear() {
+    var host = document.createElement('div');
+    host.setAttribute('data-optimo-dev', 'rz');
+    host.style.cssText = 'all:initial;position:fixed;left:0;top:0;width:0;height:0;z-index:2147483647;';
+    var sh = host.attachShadow({ mode: 'closed' });
+    var st = document.createElement('style');
+    st.textContent = '.box{position:absolute;box-sizing:border-box;border:2px dashed #ff6d00;background:rgba(255,109,0,.08);pointer-events:none}' +
+      '.et{position:absolute;left:-2px;background:#ff6d00;color:#fff;font:600 11px/16px monospace;padding:0 5px;border-radius:3px;white-space:nowrap}' +
+      '.h{position:absolute;width:34px;height:34px;margin:-17px 0 0 -17px;touch-action:none;pointer-events:auto;display:flex;align-items:center;justify-content:center;-webkit-tap-highlight-color:transparent}' +
+      '.h i{display:block;width:14px;height:14px;border-radius:50%;background:#fff;border:2px solid #ff6d00;box-sizing:border-box;font-style:normal}' +
+      '.gx,.gy{position:absolute;background:#00e5ff;pointer-events:none;display:none}.gx{top:0;width:1px}.gy{left:0;height:1px}' +
+      '.h.mv i{width:32px;height:32px;background:#ff6d00;color:#fff;font:700 18px/28px sans-serif;text-align:center}';
+    sh.appendChild(st);
+    var box = document.createElement('div'); box.className = 'box';
+    var et = document.createElement('div'); et.className = 'et';
+    box.appendChild(et); sh.appendChild(box);
+    var gx = document.createElement('div'); gx.className = 'gx'; sh.appendChild(gx);
+    var gy = document.createElement('div'); gy.className = 'gy'; sh.appendChild(gy);
+    var hs = {};
+    ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw', 'mv'].forEach(function (t) {
+      var d = document.createElement('div'); d.className = 'h ' + t;
+      var i = document.createElement('i'); if (t === 'mv') i.textContent = '✥';
+      d.appendChild(i); sh.appendChild(d); hs[t] = d; asa(t, d);
+    });
+    (document.documentElement).appendChild(host);
+    rz.ov = { host: host, box: box, et: et, hs: hs, gx: gx, gy: gy };
+  }
+  function marco() {
+    if (!rz) return;
+    try {
+      var n = rz.n;
+      if (!n.isConnected) { redimStop(true); return; }
+      var r = n.getBoundingClientRect(), o = rz.ov, vw = innerWidth, vh = innerHeight;
+      o.box.style.left = r.left + 'px'; o.box.style.top = r.top + 'px';
+      o.box.style.width = r.width + 'px'; o.box.style.height = r.height + 'px';
+      o.et.textContent = Math.round(r.width) + ' × ' + Math.round(r.height) + (rz.escalado ? '  (×' + (Math.round(rz.sx * 100) / 100) + ')' : '');
+      o.et.style.top = r.top < 24 ? '2px' : '-22px';
+      function cl(v, a, b) { return Math.max(a, Math.min(b, v)); }
+      // Las asas se quedan dentro de lo que se ve de la pantalla aunque el elemento sea más grande.
+      var x0 = cl(r.left, 0, vw), x1 = cl(r.right, 0, vw), y0 = cl(r.top, 0, vh), y1 = cl(r.bottom, 0, vh);
+      var cx = cl((x0 + x1) / 2, 18, vw - 18), cy = cl((y0 + y1) / 2, 18, vh - 18);
+      var L = cl(r.left, 18, vw - 18), R = cl(r.right, 18, vw - 18), T = cl(r.top, 18, vh - 18), B = cl(r.bottom, 18, vh - 18);
+      var pos = { n: [cx, T], s: [cx, B], e: [R, cy], w: [L, cy], ne: [R, T], nw: [L, T], se: [R, B], sw: [L, B], mv: [cx, cy] };
+      for (var t in pos) { o.hs[t].style.left = pos[t][0] + 'px'; o.hs[t].style.top = pos[t][1] + 'px'; }
+    } catch (e) { }
+    rz.raf = requestAnimationFrame(marco);
+  }
+  function redimStart(i) {
+    try {
+      redimStop(true);
+      var n = nodo(i);
+      if (!n || n.nodeType !== 1) return 'Elige un elemento (no un nodo de texto)';
+      if (n === document.documentElement || n === document.body) return 'No se puede redimensionar <html> ni <body>';
+      rz = { id: i, n: n, modo: 'tam', prop: false, hijos: true, iman: true, unidad: 'px', tocado: false, hAplicados: false, posCheck: false, escalado: false, tx: 0, ty: 0, sx: 1, sy: 1, bt: '', usaT: false, ov: null, raf: 0 };
+      leerT();
+      quitarResalte();
+      var r = n.getBoundingClientRect();
+      if (r.bottom < 0 || r.top > innerHeight) n.scrollIntoView({ block: 'center', inline: 'center' });
+      ovCrear();
+      rz.raf = requestAnimationFrame(marco);
+      return 'ok';
+    } catch (e) { rz = null; return 'Error: ' + e.message; }
+  }
+  function redimStop(silencioso) {
+    if (!rz) return 'ok';
+    var id = rz.id;
+    try { cancelAnimationFrame(rz.raf); } catch (e) { }
+    try { if (rz.ov && rz.ov.host.parentNode) rz.ov.host.parentNode.removeChild(rz.ov.host); } catch (e) { }
+    rz = null;
+    if (!silencioso) { try { resaltar(id); } catch (e) { } }
+    return 'ok';
+  }
+  function redimOpts(js) {
+    try {
+      if (!rz) return 'No hay un redimensionado activo';
+      var o = JSON.parse(js);
+      if (o.modo) rz.modo = o.modo === 'esc' ? 'esc' : 'tam';
+      if ('prop' in o) rz.prop = !!o.prop;
+      if ('iman' in o) { rz.iman = !!o.iman; if (!rz.iman) guias(null, null); }
+      if (o.unidad) rz.unidad = o.unidad === '%' ? '%' : 'px';
+      if ('hijos' in o) {
+        rz.hijos = !!o.hijos;
+        if (rz.tocado && rz.modo === 'tam') conHist(rz.id, function () { if (rz.hijos) aplicarHijos(); else quitarHijos(); });
+      }
+      if (o.overflow) estiloAdd(rz.id, 'overflow:' + o.overflow);
+      return 'ok';
+    } catch (e) { return 'Error: ' + e.message; }
+  }
+  // Ajuste fino sin arrastrar: mueve [dx, dy] px y cambia el tamaño [dw, dh] px.
+  function redimNudge(dx, dy, dw, dh) {
+    try {
+      if (!rz) return 'No hay un redimensionado activo';
+      var n = rz.n, r = n.getBoundingClientRect();
+      var a = { l: r.left, t: r.top, w: r.width, h: r.height, tx: rz.tx, ty: rz.ty, sx: rz.sx, sy: rz.sy };
+      guardarBase(rz.id, n);
+      conHist(rz.id, function () {
+        var antes = n.style.cssText;
+        var c = { l: r.left + dx, t: r.top + dy, w: Math.max(8, r.width + dw), h: Math.max(8, r.height + dh) };
+        aplicarCaja(c, a, !dw && !dh);
+        registrarDiff(rz.id, antes, n.style.cssText);
+      });
+      return 'ok';
+    } catch (e) { return 'Error: ' + e.message; }
+  }
+  function redimEstado() {
+    if (!rz) return JSON.stringify({ activo: false });
+    var r = rz.n.getBoundingClientRect();
+    return JSON.stringify({
+      activo: true, w: Math.round(r.width), h: Math.round(r.height),
+      x: Math.round(r.left + (window.scrollX || 0)), y: Math.round(r.top + (window.scrollY || 0)),
+      sx: Math.round(rz.sx * 100) / 100, sy: Math.round(rz.sy * 100) / 100, modo: rz.modo, tocado: rz.tocado
+    });
+  }
+
+  // Copiar y pegar el aspecto de un elemento a otro (colores, letra, bordes, relleno, sombras…; el tamaño solo si se pide).
+  var COPIA = ['color', 'background-color', 'background-image', 'background-size', 'background-position', 'background-repeat',
+    'font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing', 'text-align', 'text-transform',
+    'text-decoration-line', 'text-shadow', 'opacity', 'box-shadow', 'box-sizing',
+    'border-top-width', 'border-top-style', 'border-top-color', 'border-right-width', 'border-right-style', 'border-right-color',
+    'border-bottom-width', 'border-bottom-style', 'border-bottom-color', 'border-left-width', 'border-left-style', 'border-left-color',
+    'border-top-left-radius', 'border-top-right-radius', 'border-bottom-right-radius', 'border-bottom-left-radius',
+    'padding-top', 'padding-right', 'padding-bottom', 'padding-left'];
+  var GEOM = { 'width': 1, 'height': 1, 'min-width': 1, 'min-height': 1, 'max-width': 1, 'max-height': 1, 'translate': 1, 'scale': 1, 'transform': 1,
+    'transform-origin': 1, 'position': 1, 'top': 1, 'left': 1, 'right': 1, 'bottom': 1, 'flex': 1, 'display': 1 };
+  function copiarEstilo(i) {
+    try {
+      var n = nodo(i);
+      if (!n || n.nodeType !== 1) return JSON.stringify({ err: 'Selecciona un elemento (no un nodo de texto)' });
+      var cs = getComputedStyle(n), props = {};
+      COPIA.forEach(function (p) { var v = cs.getPropertyValue(p); if (v) props[p] = v; });
+      return JSON.stringify({ props: props, editado: cambios[i] || {}, extras: (extras[i] || []).slice(), geom: { width: cs.width, height: cs.height }, origen: selFinal(n).sel });
+    } catch (e) { return JSON.stringify({ err: 'Error: ' + e.message }); }
+  }
+  function pegarEstilo(i, js, conTamano) {
+    try {
+      var n = nodo(i);
+      if (!n || n.nodeType !== 1) return JSON.stringify({ err: 'Selecciona un elemento (no un nodo de texto)' });
+      var o = JSON.parse(js), cs = getComputedStyle(n), pares = [], k;
+      for (k in o.props) if (cs.getPropertyValue(k) !== o.props[k]) pares.push([k, o.props[k]]);
+      for (k in (o.editado || {})) if (!(k in o.props) && (conTamano || !GEOM[k])) pares.push([k, o.editado[k]]);
+      if (conTamano && o.geom) {
+        if (cs.width !== o.geom.width) pares.push(['width', o.geom.width]);
+        if (cs.height !== o.geom.height) pares.push(['height', o.geom.height]);
+      }
+      var nuevos = (o.extras || []).filter(function (t) { return (extras[i] || []).indexOf(t) < 0; });
+      if (!pares.length && !nuevos.length) return JSON.stringify({ n: 0, extras: 0 });
+      guardarBase(i, n);
+      conHist(i, function () {
+        var antes = n.style.cssText;
+        pares.forEach(function (q) { n.style.setProperty(q[0], q[1], 'important'); });
+        registrarDiff(i, antes, n.style.cssText);
+        nuevos.forEach(function (t) { extraAdd(i, t); });
+      });
+      return JSON.stringify({ n: pares.length, extras: nuevos.length });
+    } catch (e) { return JSON.stringify({ err: 'Error: ' + e.message }); }
+  }
+  // Propiedades CSS que el elemento tiene de verdad (style en línea y reglas que le afectan), con su valor calculado.
+  function propiedades(i) {
+    var el = nodo(i);
+    if (!el || el.nodeType !== 1) return JSON.stringify({ err: 'No es un elemento' });
+    var cs = getComputedStyle(el), orden = [], vistos = {};
+    function add(p, origen) {
+      p = String(p).toLowerCase();
+      if (!p || p.charAt(0) === '-' || vistos[p]) return;
+      vistos[p] = 1;
+      orden.push({ p: p, v: cs.getPropertyValue(p), o: origen });
+    }
+    var k;
+    for (k = 0; k < el.style.length; k++) add(el.style[k], 'style en línea');
+    function visita(rs, origen) {
+      for (var q = rs.length - 1; q >= 0; q--) {
+        var r = rs[q];
+        try {
+          if (r.type === 1) {
+            if (el.matches(r.selectorText)) for (var j = 0; j < r.style.length; j++) add(r.style[j], r.selectorText);
+          } else if (r.type === 4) {
+            if (!r.media || window.matchMedia(r.media.mediaText).matches) visita(r.cssRules, origen);
+          } else if (r.type === 12) {
+            visita(r.cssRules, origen);
+          }
+        } catch (e) { }
+      }
+    }
+    var hojas = Array.prototype.slice.call(document.styleSheets || []);
+    try { if (document.adoptedStyleSheets) hojas = hojas.concat(Array.prototype.slice.call(document.adoptedStyleSheets)); } catch (e) { }
+    hojas.reverse().forEach(function (h) { try { visita(h.cssRules, h.href || 'style en línea'); } catch (e) { } });
+    // margin-* y padding-* iguales en los cuatro lados se muestran como una sola propiedad.
+    ['margin', 'padding'].forEach(function (base) {
+      var lados = ['top', 'right', 'bottom', 'left'].map(function (l) { return base + '-' + l; });
+      var pres = orden.filter(function (e) { return lados.indexOf(e.p) >= 0; });
+      if (pres.length === 4 && pres.every(function (e) { return e.v === pres[0].v; })) {
+        var pos = orden.indexOf(pres[0]);
+        orden = orden.filter(function (e) { return lados.indexOf(e.p) < 0; });
+        orden.splice(pos, 0, { p: base, v: pres[0].v, o: pres[0].o });
+      }
+    });
+    return JSON.stringify({ tag: el.localName, props: orden.slice(0, 80), mas: Math.max(0, orden.length - 80) });
+  }
+  function calculada(i, p) {
+    var n = nodo(i);
+    return (n && n.nodeType === 1) ? getComputedStyle(n).getPropertyValue(String(p)) : '';
+  }
+  // Busca un elemento por selector (para abrir el Estilo rápido desde «Personalizar este sitio»).
+  function idPorSelector(s) {
+    try {
+      var n = document.querySelector(s);
+      if (!n) return JSON.stringify({ err: 'El elemento ya no está en la página' });
+      return JSON.stringify({ id: idDe(n) });
+    } catch (e) { return JSON.stringify({ err: 'Selector no válido' }); }
+  }
+
   function attr(i, nombre, valor) {
     try {
       var n = nodo(i);
@@ -665,14 +1208,20 @@
       return 'ok';
     } catch (e) { return 'Error: ' + e.message; }
   }
+  // Añade declaraciones al style del elemento con !important: lo que se ve ahora es lo que se guardará como regla del sitio.
   function estiloAdd(i, decl) {
     try {
       var n = nodo(i);
       if (!n || n.nodeType !== 1) return 'El nodo ya no existe';
+      var t = document.createElement('div');
+      t.style.cssText = decl;
+      if (!t.style.length) return 'La declaración no es válida';
       guardarBase(i, n);
-      var antes = n.style.cssText;
-      n.style.cssText = (antes ? antes + ';' : '') + decl;
-      return registrarDiff(i, antes, n.style.cssText) ? 'ok' : 'Ya estaba así, o la declaración no es válida';
+      return conHist(i, function () {
+        var antes = n.style.cssText;
+        for (var k = 0; k < t.style.length; k++) n.style.setProperty(t.style[k], t.style.getPropertyValue(t.style[k]), 'important');
+        return registrarDiff(i, antes, n.style.cssText) ? 'ok' : 'Ya estaba así, o la declaración no es válida';
+      });
     } catch (e) { return 'Error: ' + e.message; }
   }
   function css(txt) {
@@ -706,7 +1255,24 @@
     document.documentElement.appendChild(ov);
     return ov;
   }
+  // Nodo resaltado: el recuadro es fixed, así que se recoloca al desplazar o redimensionar.
+  var ovNodo = null, ovRaf = 0, ovEscucha = false;
+  function ovSeguir() {
+    if (ovRaf) return;
+    ovRaf = requestAnimationFrame(function () {
+      ovRaf = 0;
+      try {
+        if (ovNodo && ovNodo.isConnected && ov && ov.style.display !== 'none') pintar(ovNodo);
+      } catch (e) { }
+    });
+  }
   function pintar(n) {
+    ovNodo = n;
+    if (!ovEscucha) {
+      ovEscucha = true;
+      window.addEventListener('scroll', ovSeguir, { capture: true, passive: true });
+      window.addEventListener('resize', ovSeguir, { passive: true });
+    }
     var o = overlay(), r = n.getBoundingClientRect();
     o.style.display = 'block';
     o.style.left = r.left + 'px'; o.style.top = r.top + 'px';
@@ -727,6 +1293,7 @@
     } catch (e) { return 'Error: ' + e.message; }
   }
   function quitarResalte() {
+    ovNodo = null;
     try { if (ov) ov.style.display = 'none'; } catch (e) { }
     return 'ok';
   }
@@ -1227,8 +1794,12 @@
     consola: consola, red: redLista, detalleRed: redDetalle, limpiarConsola: limpiarConsola, limpiarRed: limpiarRed,
     hijos: hijos, camino: camino, info: info, estilos: estilos,
     attr: attr, html: html, texto: texto, borrar: borrar, estiloAdd: estiloAdd, css: css, cssActual: cssActual,
-    selGuardar: selGuardar, xpath: xpath, duplicar: duplicar, pausar: pausar,
+    selGuardar: selGuardar, toqueInfo: toqueInfo, xpath: xpath, duplicar: duplicar, pausar: pausar,
     guardable: guardable, olvidar: olvidar, deshacerEstilos: deshacerEstilos, ajustarPx: ajustarPx,
+    propiedades: propiedades, extraAdd: extraAdd, idPorSelector: idPorSelector, calculada: calculada, extraQuitar: extraQuitar,
+    ambitoSet: ambitoSet, deshacerPaso: deshacerPaso, rehacerPaso: rehacerPaso, histEstado: histEstado,
+    copiarEstilo: copiarEstilo, pegarEstilo: pegarEstilo,
+    redimStart: redimStart, redimStop: redimStop, redimOpts: redimOpts, redimNudge: redimNudge, redimEstado: redimEstado,
     resaltar: resaltar, quitarResalte: quitarResalte, elegir: elegir, elegido: elegido,
     ev: ev, almacen: almacen, almSet: almSet, almDel: almDel, almVer: almVer,
     fuentes: fuentes, rend: rend, traer: traer, bd: bd, leer: leer, auditar: auditar
