@@ -11,16 +11,13 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** Lo que el panel de descargas necesita de MainActivity. */
-interface AnfitrionDescargas {
+interface AnfitrionDescargas : ConAviso, ConCopia, ConMenu {
     /** Abre la carpeta Descargas en tu gestor de archivos. */
     fun abrirCarpeta()
 
     /** Vuelve a descargar [r] con su mismo nombre. */
     fun reintentar(r: RegistroDescarga)
     fun abrirEnPestana(url: String)
-    fun copiar(texto: String)
-    fun avisar(texto: String)
-    fun volverAlMenu()
 
     /** La descarga de una aplicación web que se está guardando ahora (no pasa por el gestor del sistema), o null. */
     fun progresoBlob(): ProgresoBlob?
@@ -274,10 +271,15 @@ class PanelDescargas(
             val detalle = gestor.motivo(e).let { m ->
                 if (e.estado == android.app.DownloadManager.STATUS_RUNNING) avance + (if (v > 0L) " · " + formatoTamano(v) + "/s" else "") else m + " · " + avance
             } + " · " + r.host
+            // Las del descargador de Optimo se pueden pausar y reanudar.
+            val propia = gestor.esPropia(r.id)
+            val pausada = e.estado == android.app.DownloadManager.STATUS_PAUSED && e.razon == RazonDescarga.USUARIO
+            val alPausa: (() -> Unit)? = if (propia) ({ alternarPausa(r, pausada) }) else null
             hoja.tarjetaProgreso(
                 nombreDe(r), detalle,
                 if (e.total > 0) (e.actual * 1000L / e.total).toInt() else -1,
-                "Cancelar", { cancelar(r) }
+                "Cancelar", { cancelar(r) },
+                if (propia) (if (pausada) "Reanudar" else "Pausar") else null, alPausa
             )
         }
         val resto = visibles.filter { estados[it.id]?.enCurso != true }
@@ -334,6 +336,12 @@ class PanelDescargas(
         if (!gestor.abrir(r, elegir)) g.avisar("No hay ninguna app para abrir este archivo, o ya no existe")
     }
 
+    private fun alternarPausa(r: RegistroDescarga, pausada: Boolean) {
+        if (pausada) gestor.reanudar(r.id) else gestor.pausar(r.id)
+        refrescarEstados()
+        pintarLista()
+    }
+
     private fun cancelar(r: RegistroDescarga) {
         confirmar("Cancelar la descarga", "Se detendrá «" + nombreDe(r) + "» y se borrará lo descargado.", "Cancelar descarga") {
             gestor.borrarArchivo(r)
@@ -356,6 +364,13 @@ class PanelDescargas(
             l.add(Triple("Mostrar en la carpeta", false, {
                 hoja.cerrar()
                 g.abrirCarpeta()
+            }))
+        } else if (e != null && e.fallida && gestor.esPropia(r.id)) {
+            // Del descargador de Optimo: sigue por donde se quedó, sin empezar de nuevo.
+            l.add(Triple("Reintentar (sigue donde se quedó)", false, {
+                gestor.reanudar(r.id)
+                refrescarEstados()
+                pintarTodo()
             }))
         } else if (!r.local && (e == null || e.fallida)) {
             l.add(Triple(if (e == null) "Descargar de nuevo" else "Reintentar", false, {
@@ -427,6 +442,9 @@ class PanelDescargas(
         }
         hoja.interruptor("Abrir PDFs y textos en una pestaña", "Con las herramientas de Android, sin descargarlos (se pueden descargar desde la pestaña)", ajustes.visorArchivos) { v ->
             ajustes.visorArchivos = v
+        }
+        hoja.interruptor("Descargador propio de Optimo", "Cola, pausar y reanudar, reintentos y protección de red. Desactivado, se usa el gestor de descargas de Android", ajustes.descargasPropias) { v ->
+            ajustes.descargasPropias = v
         }
         hoja.interruptor("Confirmar antes de descargar", "Ver el sitio y poder cambiar el nombre del archivo", ajustes.descargaConfirmar) { v ->
             ajustes.descargaConfirmar = v
