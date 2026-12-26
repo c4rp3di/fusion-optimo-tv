@@ -81,19 +81,20 @@ import java.io.File
 class MainActivity : Activity() {
 
     companion object {
+        /** Máximo de pestañas que «Mantener activa» deja vivas a la vez (cada una gasta batería, datos y memoria). */
+        private const val MAX_ACTIVAS = 3
         private const val REQ_ARCHIVO = 101
         private const val REQ_PERMISOS_WEB = 102
         private const val REQ_UBICACION = 103
         private const val REQ_ALMACENAMIENTO = 104
         private const val REQ_NOTIFICACIONES = 105
-        private const val REQ_EXPORTAR = 106
-        private const val REQ_IMPORTAR = 107
         private const val REQ_EXPORTAR_ENLACES = 108
+        private const val REQ_EXPORTAR_SCRIPT = 112
         private const val MAX_PESTANAS = 20
         private const val MAX_CERRADAS = 10
         private val NOMBRES_AUDIO_PESTANAS = listOf("preguntar", "seguir sonando", "pausar")
         private val NOMBRES_AHORRO = listOf("desactivado", "siempre", "solo con datos móviles")
-        private val NOMBRES_OSCURO_SITIO = listOf("según ajustes", "siempre", "nunca")
+        private val NOMBRES_OSCURO_SITIO = listOf("según ajustes", "siempre", "nunca", "claro")
         private val NOMBRES_EMERGENTES_SITIO = listOf("según ajustes", "recomendado", "estricto", "permitir todas")
         private val NOMBRES_COOKIES_SITIO = listOf("según ajustes", "permitir", "bloquear")
         private val NOMBRES_IMAGENES_SITIO = listOf("según ajustes", "cargar siempre", "sin imágenes")
@@ -157,10 +158,10 @@ class MainActivity : Activity() {
     }
 
     private lateinit var paleta: Paleta
+    private val correo by lazy { PanelCorreo(this, { paleta }, { actual?.web }, { actual?.privada == true }) }
     private lateinit var ajustes: Ajustes
-    private val lector = LectorVoz(this)
-    private var pestanaVoz: Pestana? = null
     private lateinit var anuncios: MotorAnuncios
+    private lateinit var anonimato: Anonimato
     private lateinit var silenciador: Silenciador
     private val manejadorPrincipal = Handler(Looper.getMainLooper())
     private lateinit var agenteDev: AgenteDev
@@ -236,6 +237,12 @@ class MainActivity : Activity() {
         ajustes = Ajustes(this)
         borrarPerfilPrivado()
         anuncios = MotorAnuncios(this, ajustes)
+        anonimato = Anonimato(ajustes)
+        anonimato.aplicarProxy()
+        OptimoTorControl.alCambiar = { anterior -> alEventoTor(anterior) }
+        OptimoTorControl.registrar(this)
+        // Con Tor ya elegido de antes, se conecta OptimoTor al abrir Optimo (con la actividad ya en marcha, no durante su creación).
+        Handler(Looper.getMainLooper()).post { if (Anonimato.tor && !isFinishing) gestionarOptimoTor() }
         silenciador = Silenciador(this)
         agenteDev = AgenteDev(this, ajustes)
         ReglasUsuario.iniciar(this)
@@ -249,7 +256,7 @@ class MainActivity : Activity() {
         ListasManager.iniciar(this, ajustes)
         ExcepcionesSsl.iniciar(this)
         marcadores = Marcadores(File(filesDir, "marcadores.json"), 500)
-        limpiarLocalesHuerfanos()
+        controlLocales.limpiarLocalesHuerfanos()
         historial = ListaPersistente(File(filesDir, "historial.json"), 1000)
         limpieza.aplicarRetencion()
         if (ajustes.salidaPendiente) limpieza.limpiarAlSalir()
@@ -264,6 +271,8 @@ class MainActivity : Activity() {
         restaurarSesion(ajustes.arranque == 1 && savedInstanceState == null && !traeEnlace(intent))
         procesarIntent(intent)
         ServicioSegundoPlano.manejador = { orden -> controlarMedios(orden) }
+        ServicioPestanasActivas.alParar = { pararPestanasActivas() }
+        ServicioPestanasActivas.alVencer = { vencerPestanasActivas() }
         registrarEscuchaAudio()
         if (ajustes.segundoPlano && !ajustes.notifPedido) {
             ajustes.notifPedido = true
@@ -278,10 +287,20 @@ class MainActivity : Activity() {
         procesarIntent(intent)
     }
 
+    /** «Toque automático»: toca solo, con un toque real, los elementos de las reglas del sitio cuando aparecen (ver ToqueAuto). */
+    private val toqueAuto by lazy { ToqueAuto(this, { actual }, { t -> toast(t) }, { ajustes.toqueAviso }, { ajustes.toquePeriodoMs }, { u -> proteccionSitio.pausadoEn(u) }, { ajustes.toqueMetodo }, { w -> anuncios.canalToqueCompleto(w) }) }
+
     override fun onResume() {
         super.onResume()
+        toqueAuto.iniciar()
+        correo.reanudar()
+        anuncios.alSenalToque = { v -> toqueAuto.senal(v) }
+        RedScripts.acciones = accionesScripts
+        toqueAuto.revisarYa()
         // De vuelta en primer plano: ya no hace falta el servicio de segundo plano.
         if (ServicioSegundoPlano.corriendo) ServicioSegundoPlano.detener(this)
+        if (ServicioPestanasActivas.corriendo) ServicioPestanasActivas.detener(this)
+        fondoVencido = false
         actual?.web?.onResume()
         manejadorSonando.removeCallbacks(sondeoSonido)
         manejadorSonando.postDelayed(sondeoSonido, 4000L)
@@ -316,9 +335,12 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        toqueAuto.parar()
+        correo.pausar()
         manejadorSonando.removeCallbacks(sondeoSonido)
         marcarFondo(true)
         iniciarSegundoPlano()
+        iniciarPestanasActivas()
         guardarSesion()
         marcadores.guardarAhora()
         historial.guardarAhora()
@@ -360,7 +382,7 @@ class MainActivity : Activity() {
                 if (!enPantalla) {
                     for (q in listOfNotNull(actual, sonando)) {
                         val x = q.web
-                        if (x is WebViewFondo) x.ocultarAhora()
+                        if (x is WebViewFondo && !x.mantener) x.ocultarAhora()
                     }
                 }
                 return
@@ -480,6 +502,12 @@ class MainActivity : Activity() {
     /** La pestaña [a] deja de ser la activa: se pausa como siempre, salvo que esté sonando y se quiera seguir oyéndola. */
     private fun retirarAnterior(a: Pestana) {
         val wa = a.web ?: return
+        // Sitio con «Mantener activa»: la pestaña sigue en su sitio, tapada por la nueva, y no se pausa.
+        calcularFondo()
+        if (activasFondo.contains(a)) {
+            aplicarMantenerActiva()
+            return
+        }
         if (ajustes.audioPestanas == 2) {
             quitarVista(wa)
             return
@@ -497,6 +525,97 @@ class MainActivity : Activity() {
                 preguntarSeguirSonando(a)
             }
         }
+    }
+
+    // ---------------------------------------------------------------- «Mantener activa» (por sitio)
+
+    /** Pestañas que ahora mismo se mantienen vivas (máx. [MAX_ACTIVAS]): su sitio tiene «Mantener activa» y están cargadas. */
+    private val activasFondo = LinkedHashSet<Pestana>()
+
+    /** Se agotó el tiempo elegido fuera de la app: no se mantiene ninguna hasta volver a Optimo. */
+    private var fondoVencido = false
+
+    private fun vencerPestanasActivas() {
+        fondoVencido = true
+        calcularFondo()
+        aplicarMantenerActiva()
+        if (!enPantalla) {
+            for (q in pestanas) {
+                val x = q.web
+                if (x is WebViewFondo && !(ajustes.segundoPlano && audioReciente())) x.ocultarAhora()
+            }
+        }
+    }
+
+    private fun marcadaFondo(p: Pestana): Boolean =
+        !p.privada && !p.inicio && !p.appWeb && !p.sinConexion && p.url.startsWith("http") &&
+            ajustes.mantenerActivoEn(Omnibox.hostDe(p.url))
+
+    /** Recalcula [activasFondo]: la actual primero, luego las que ya lo estaban y luego el resto, hasta el tope. */
+    private fun calcularFondo() {
+        if (fondoVencido) {
+            activasFondo.clear()
+            return
+        }
+        val cand = pestanas.filter { it.web != null && marcadaFondo(it) }
+        val act = actual
+        val orden = ArrayList<Pestana>()
+        if (act != null && cand.contains(act)) orden.add(act)
+        for (q in cand) if (q !== act && activasFondo.contains(q)) orden.add(q)
+        for (q in cand) if (q !== act && !activasFondo.contains(q)) orden.add(q)
+        activasFondo.clear()
+        activasFondo.addAll(orden.take(MAX_ACTIVAS))
+    }
+
+    /** Marca los WebView de las pestañas activas para que ignoren «ventana oculta» y su renderer no pierda prioridad. */
+    private fun aplicarMantenerActiva() {
+        for (q in pestanas) {
+            val w = q.web ?: continue
+            val m = activasFondo.contains(q)
+            if (w is WebViewFondo) w.mantener = m
+            try {
+                w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, !(ajustes.segundoPlano || m))
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /** Al salir de la app o bloquear la pantalla: si hay pestañas activas, arranca el servicio que mantiene vivo el proceso. */
+    private fun iniciarPestanasActivas() {
+        if (isChangingConfigurations) return
+        fondoVencido = false
+        calcularFondo()
+        aplicarMantenerActiva()
+        if (activasFondo.isEmpty()) return
+        ServicioPestanasActivas.iniciar(this, activasFondo.map { Omnibox.hostDe(it.url) }.distinct(), activasFondo.size, ajustes.mantenerLimiteMs())
+    }
+
+    private fun alternarMantenerActiva() {
+        val p = actual ?: return
+        if (!marcadaFondo(p) && (p.privada || p.inicio || p.appWeb || p.sinConexion || !p.url.startsWith("http"))) {
+            toast("Esta página no admite mantenerla activa")
+            return
+        }
+        val host = ReglasUsuario.clave(Omnibox.hostDe(p.url))
+        if (host.isEmpty()) return
+        val ahora = !ajustes.mantenerActivoEn(host)
+        ajustes.fijarMantenerActivoEn(host, ahora)
+        calcularFondo()
+        aplicarMantenerActiva()
+        actualizarUi()
+        toast(
+            if (!ahora) "«Mantener activa» quitado en " + host
+            else if (activasFondo.contains(p)) "Activa con la pantalla bloqueada: " + host
+            else "Ya hay " + MAX_ACTIVAS + " pestañas activas: esta quedará sin mantener hasta que cierres otra"
+        )
+    }
+
+    /** Botón «Parar» de la notificación: quita la opción en los sitios de las pestañas activas. */
+    private fun pararPestanasActivas() {
+        for (q in ArrayList(activasFondo)) ajustes.fijarMantenerActivoEn(Omnibox.hostDe(q.url), false)
+        calcularFondo()
+        aplicarMantenerActiva()
+        actualizarUi()
     }
 
     private fun adoptarSonando(a: Pestana) {
@@ -594,13 +713,18 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         rastreoUI.parar("descartado")
+        OptimoTorControl.alCambiar = null
+        OptimoTorControl.quitar(this)
+        if (isFinishing && OptimoTorControl.gestionado && ajustes.anonTorAuto) OptimoTorControl.detener(this)
         if (isFinishing) {
             limpieza.limpiarAlSalir()
             ExcepcionesSsl.olvidarSesion()
             limpieza.olvidarSsl()
         }
-        lector.cerrar()
+        controlLectura.cerrar()
         ServicioSegundoPlano.manejador = null
+        ServicioPestanasActivas.alParar = null
+        ServicioPestanasActivas.alVencer = null
         quitarEscuchaAudio()
         manejadorSonando.removeCallbacks(tareaSonando)
         for (p in pestanas) {
@@ -675,12 +799,25 @@ class MainActivity : Activity() {
             val cb = selectorArchivos
             selectorArchivos = null
             cb?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data))
-        } else if (requestCode == REQ_EXPORTAR && resultCode == RESULT_OK) {
+        } else if (requestCode == ControlCopia.REQ_EXPORTAR && resultCode == RESULT_OK) {
             val uri = data?.data
-            if (uri != null) escribirCopia(uri)
-        } else if (requestCode == REQ_IMPORTAR && resultCode == RESULT_OK) {
+            if (uri != null) controlCopia.escribir(uri)
+        } else if (requestCode == ControlCopia.REQ_IMPORTAR && resultCode == RESULT_OK) {
             val uri = data?.data
-            if (uri != null) leerCopia(uri)
+            if (uri != null) controlCopia.leer(uri)
+        } else if (requestCode == ControlCopia.REQ_EXPORTAR_SITIO) {
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null) controlCopia.escribirSitio(uri)
+        } else if (requestCode == ControlCopia.REQ_IMPORTAR_SITIO && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri != null) controlCopia.leerSitio(uri)
+        } else if (requestCode == ImportarUserscript.REQ_IMPORTAR_SCRIPT) {
+            importarScript.leer(if (resultCode == RESULT_OK) data?.data else null)
+        } else if (requestCode == REQ_EXPORTAR_SCRIPT) {
+            val contenido = scriptPorExportar
+            scriptPorExportar = null
+            val uri = data?.data
+            if (resultCode == RESULT_OK && uri != null && contenido != null) escribirScript(uri, contenido)
         } else if (requestCode == REQ_EXPORTAR_ENLACES) {
             val contenido = enlacesPorExportar
             enlacesPorExportar = null
@@ -919,10 +1056,40 @@ class MainActivity : Activity() {
             { actual?.web }, { actual }, { w -> gestorCookies(w) }, { nuevoDialogoNativo() },
             { t -> toast(t) }, { t -> copiar(t) }, { reinstalarDev() },
             { modo, a, b -> reglaDevTools(modo, a, b) },
-            { actual?.let { abrirModoLectura(it) } },
+            { actual?.let { controlLectura.abrir(it) } },
             { actual?.let { if (!it.privada) proteccionSitio.alternar(it.url) } },
             { val q = actual; q != null && !q.privada && ajustes.bloquearAnuncios && !proteccionSitio.pausadoEn(q.url) },
-            { dominio, todos -> permitirDominioDevTools(dominio, todos) }
+            { dominio, todos -> permitirDominioDevTools(dominio, todos) },
+            {
+                // «CSS propio de este sitio» desde las herramientas: el mismo editor que «Personalizar este sitio».
+                val p = actual
+                val w = p?.web
+                if (p != null && w != null) {
+                    val host = (try { Uri.parse(w.url ?: p.url).host } catch (e: Exception) { null } ?: "").lowercase()
+                    val sitio = ReglasUsuario.clave(host)
+                    if (sitio.isEmpty()) toast("Solo se guardan reglas en páginas http/https") else editarCssSitio(p, sitio)
+                }
+            },
+            {
+                // «Mis scripts» desde las herramientas: la misma lista que en «Esta página».
+                val p = actual
+                val w = p?.web
+                if (p != null && w != null) {
+                    val host = (try { Uri.parse(w.url ?: p.url).host } catch (e: Exception) { null } ?: "").lowercase()
+                    val sitio = ReglasUsuario.clave(host)
+                    if (sitio.isEmpty()) toast("Solo se guardan scripts en páginas http/https") else editarJsSitio(p, sitio)
+                }
+            },
+            { reinstalarAnuncios() },
+            { url -> controlDescargas.descargar(url, actual?.web?.settings?.userAgentString, null, "text/javascript", actual?.privada == true) },
+            { actual?.web?.settings?.userAgentString },
+            { sel, txt ->
+                val p = actual
+                val host = (try { Uri.parse(p?.web?.url ?: p?.url ?: "").host } catch (e: Exception) { null } ?: "").lowercase()
+                val sitio = ReglasUsuario.clave(host)
+                if (p == null || sitio.isEmpty()) toast("Solo se guardan scripts en páginas http/https")
+                else AsistenteScripts(this, paleta, anfitrionScripts, p, sitio).mostrar(sel, txt)
+            }
         )
         principal.addView(herramientas.vista, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 5f))
 
@@ -1033,14 +1200,23 @@ class MainActivity : Activity() {
             candado.text = "🔍"
             candado.setTextColor(paleta.tenue)
         }
+        // «Mantener activa»: fondo rojo detrás del icono del candado mientras esta pestaña se mantiene viva.
+        calcularFondo()
+        if (activasFondo.contains(p)) {
+            candado.background = fondoRedondeado(Color.parseColor("#D32F2F"), 16.dp())
+            candado.setTextColor(Color.WHITE)
+        } else {
+            candado.background = null
+        }
         val w = p.web
         btnAtras.alpha = if (w != null && w.canGoBack()) 1f else 0.35f
         btnAdelante.alpha = if (w != null && w.canGoForward()) 1f else 0.35f
-        val urlM = urlMarcador(p, false)
+        val urlM = controlLocales.urlMarcador(p, false)
         val guardado = urlM.isNotEmpty() && marcadores.contiene(urlM)
         btnMarcador.text = if (guardado) "★" else "☆"
         btnMarcador.setTextColor(if (guardado) paleta.acento else paleta.texto)
-        btnPestanas.text = pestanas.size.toString()
+        // Mismo número que «Pestañas · N» del gestor: la entrada permanente «Nueva pestaña» (inicio no privado) no cuenta.
+        btnPestanas.text = pestanas.count { !(it.inicio && !it.privada) }.toString()
         val verAltavoz = p.silenciada || p.suena
         btnAltavoz.visibility = if (verAltavoz) View.VISIBLE else View.GONE
         btnAltavoz.text = if (p.silenciada) "🔇" else "🔊"
@@ -1153,6 +1329,10 @@ class MainActivity : Activity() {
         if (estado == EstadoEscudo.ACTIVO && n > 0 && BarraConfig.contador) {
             escudoNum.text = if (n > 99) "99+" else n.toString()
             escudoNum.visibility = View.VISIBLE
+        } else if (Anonimato.configurado) {
+            // Indicador de proxy activo: «Tor» o «P» en la insignia del escudo cuando no hay contador.
+            escudoNum.text = if (Anonimato.tor) "Tor" else "P"
+            escudoNum.visibility = View.VISIBLE
         } else {
             escudoNum.visibility = View.GONE
         }
@@ -1192,7 +1372,19 @@ class MainActivity : Activity() {
     }
 
     /** Lo que el panel del escudo y el centro de protección piden a esta pantalla. */
-    private val anfitrion = object : AnfitrionProteccion {
+    /**
+     * Lo que casi todos los anfitriones piden igual (aviso, copiar, compartir, volver al menú, reinstalar anuncios): se implementa
+     * aquí una vez y cada anfitrión lo recibe por delegación. Debe declararse antes que ellos: se usa al crearlos.
+     */
+    private val comun = object : ConAviso, ConCopia, ConMenu, ConAnuncios, ConCompartir {
+        override fun avisar(texto: String) = toast(texto)
+        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
+        override fun volverAlMenu() = abrirMenuLateral()
+        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
+        override fun compartir(url: String) = this@MainActivity.compartir(url)
+    }
+
+    private val anfitrion = object : AnfitrionProteccion, ConAviso by comun, ConMenu by comun {
         override fun estado(p: Pestana) = estadoEscudo(p)
 
         override fun fijarBloqueoGlobal(activo: Boolean) {
@@ -1207,6 +1399,30 @@ class MainActivity : Activity() {
                 val w = q.web
                 if (w != null) aplicarAjustesWeb(w)
             }
+        }
+
+        override fun aplicarAnonimato() {
+            val ok = anonimato.aplicarProxy()
+            // Dejar de usar Tor (o desactivar el proxy) apaga OptimoTor si la encendió Optimo.
+            if (!Anonimato.tor && OptimoTorControl.gestionado && ajustes.anonTorAuto) OptimoTorControl.detener(this@MainActivity)
+            for (q in pestanas) {
+                val w = q.web ?: continue
+                w.settings.safeBrowsingEnabled = !Anonimato.configurado
+                w.settings.setGeolocationEnabled(!Anonimato.configurado && !q.sinConexion)
+            }
+            reinstalarAnuncios()
+            actual?.let { actualizarEscudo(it) }
+            val privadas = Anonimato.configurado && !ajustes.anonPrivadasProxy && pestanas.any { it.privada && it.web != null }
+            if (Anonimato.configurado && ok && !privadas && Anonimato.tor) {
+                if (!gestionarOptimoTor()) avisarSiOrbotParado()
+                return
+            }
+            toast(
+                if (Anonimato.configurado && !ok) "El proxy no es válido o este WebView no lo admite: no se navegará hasta corregirlo"
+                else if (privadas) "Cierra las pestañas privadas abiertas: con proxy no se garantiza que lo usen"
+                else if (Anonimato.configurado) "Proxy activo: si no conecta, comprueba que el proxy esté en marcha"
+                else "Anonimato actualizado. Recarga las páginas abiertas"
+            )
         }
 
         override fun alternarPausa(p: Pestana, alTerminar: () -> Unit) {
@@ -1250,7 +1466,6 @@ class MainActivity : Activity() {
         }
 
         override fun abrirCentro() = this@MainActivity.abrirCentro()
-        override fun volverAlMenu() = abrirMenuLateral()
         override fun pestanaActual(): Pestana? = actual
 
         override fun abrir(destino: Destino) {
@@ -1264,14 +1479,12 @@ class MainActivity : Activity() {
                 Destino.EMERGENTES_MODO -> elegirModoEmergentes()
                 Destino.EMERGENTES_SITIOS -> editarSitiosEmergentes()
                 Destino.PRIVACIDAD -> abrirPrivacidad()
-                Destino.COPIA -> mostrarCopiaSeguridad()
+                Destino.COPIA -> controlCopia.mostrar()
                 Destino.CERTIFICADOS -> abrirPrivacidad(CentroPrivacidad.CERTIFICADOS)
                 Destino.PERMISOS -> abrirPrivacidad(CentroPrivacidad.SITIOS, "", CentroPrivacidad.F_PERMISOS)
                 Destino.BARRA -> abrirAspecto(PanelAspecto.BARRA)
             }
         }
-
-        override fun avisar(texto: String) = toast(texto)
 
         override fun confirmar(titulo: String, mensaje: String, boton: String, accion: () -> Unit) {
             nuevoDialogo()
@@ -1324,43 +1537,47 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Candado: estado de la conexión y acciones rápidas del sitio, entre ellas silenciar la pestaña. */
+    /** Candado: lo que sale al pulsarlo lo elige el usuario (Aspecto › Interfaz de Optimo › Candado); el panel está en PanelCandado.kt. */
     private fun mostrarInfoSitio() {
         val p = actual ?: return
-        val estado = when {
-            p.appWeb -> "Archivo de este dispositivo abierto como aplicación web (almacenamiento y red)"
-            p.archivoLocal -> "Archivo de este dispositivo (sin conexión)"
-            p.sinConexion -> "Página guardada (sin conexión)"
-            p.privada -> "Pestaña privada"
-            p.inicio -> "Página de inicio de Optimo"
-            p.url.startsWith("https://") && ExcepcionesSsl.hayParaSitio(ExcepcionesSsl.clave(p.url), p.privada) ->
-                "Conexión cifrada, pero con un certificado no válido que autorizaste"
-            p.url.startsWith("https://") -> "Conexión segura (HTTPS)"
-            p.url.startsWith("http://") -> "Conexión sin cifrar (HTTP)"
-            else -> "Sin conexión"
-        }
-        val items = ArrayList<Pair<String, () -> Unit>>()
-        items.add(Pair(if (p.silenciada) "🔊 Activar el sonido de esta pestaña" else "🔇 Silenciar esta pestaña") {
-            alternarSilencio(p)
-        })
-        if (!p.sinConexion && !p.appWeb && !p.inicio && p.url.startsWith("https://")) {
-            items.add(Pair("🔒 Certificado de la conexión…") { mostrarCertificado(p) })
-        }
-        if (!p.privada && !p.inicio && !p.appWeb && p.url.startsWith("http")) {
-            items.add(Pair("🛡 Privacidad de este sitio…") { abrirPrivacidad(CentroPrivacidad.SITIO, ReglasUsuario.clave(Omnibox.hostDe(p.url))) })
-        }
-        if (!p.privada && !p.inicio && !p.sinConexion && !p.appWeb && p.url.startsWith("http")) {
-            if (ReglasUsuario.bloqueaDominio(Omnibox.hostDe(p.url).lowercase())) {
-                items.add(Pair("✅ Desbloquear este sitio…") { desbloquearSitio(p) })
-            } else {
-                items.add(Pair("🚫 Bloquear este sitio…") { bloquearSitio(p) })
+        PanelCandado(this, paleta, ajustes, anfitrionCandado, p).mostrar()
+    }
+
+    private val anfitrionCandado = object : AnfitrionCandado, ConAviso by comun, ConCopia by comun, ConCompartir by comun {
+        override fun correoTemporal() = correo.abrir()
+        override fun silenciar(p: Pestana) = alternarSilencio(p)
+        override fun mantenidaActiva(p: Pestana) = marcadaFondo(p)
+        override fun alternarMantenerActiva() = this@MainActivity.alternarMantenerActiva()
+        override fun certificado(p: Pestana) = mostrarCertificado(p)
+
+        override fun resumenCertificado(p: Pestana): String? {
+            val c: android.net.http.SslCertificate? = try {
+                p.web?.certificate
+            } catch (e: Exception) {
+                null
             }
+            if (c == null) return null
+            return "Certificado de " + nombreDn(c.issuedBy) + " · caduca " + fechaCert(c.validNotAfterDate)
         }
-        if (!p.inicio && p.url.isNotEmpty()) {
-            items.add(Pair("Copiar dirección") { copiar(p.url) })
-            items.add(Pair("Compartir página") { compartir(p.url) })
+
+        override fun privacidadSitio(host: String) = abrirPrivacidad(CentroPrivacidad.SITIO, ReglasUsuario.clave(host))
+        override fun bloquear(p: Pestana) = bloquearSitio(p)
+        override fun desbloquear(p: Pestana) = desbloquearSitio(p)
+        override fun abrirProteccion() = alPulsarEscudo()
+        override fun abrirCentro() = this@MainActivity.abrirCentro()
+
+        override fun alternarTor() {
+            val quitar = ajustes.anonProxy.trim().isNotEmpty()
+            ajustes.anonProxy = if (quitar) "" else Anonimato.PROXY_TOR_SOCKS
+            // Es la misma ruta que el centro de protección: aplica el proxy, conecta o apaga OptimoTor y avisa.
+            anfitrion.aplicarAnonimato()
+            if (quitar) toast("Proxy desactivado: conexión directa. Recarga las páginas abiertas")
         }
-        opciones(estado + (if (!p.inicio && p.url.isNotEmpty()) "\n" + Omnibox.hostDe(p.url) else ""), items)
+
+        override fun alternarEscritorio() = this@MainActivity.alternarEscritorio()
+        override fun personalizar(p: Pestana) = mostrarPersonalizarSitio(p)
+        override fun cargar(p: Pestana, url: String) = cargarEn(p, url)
+        override fun opciones(titulo: String, items: List<Pair<String, () -> Unit>>) = this@MainActivity.opciones(titulo, items)
     }
 
     private fun nombreDn(d: android.net.http.SslCertificate.DName?): String {
@@ -1486,7 +1703,11 @@ class MainActivity : Activity() {
     private fun webDe(p: Pestana): WebView {
         val existente = p.web
         if (existente != null) return existente
-        val w = WebViewFondo(this)
+        // Modo «Claro» del sitio (experimental): el WebView lee el tema de su contexto, y con uno claro las webs reciben prefers-color-scheme: light.
+        val urlInicial = p.pendiente ?: p.url
+        val claro = urlInicial.startsWith("http") && claroPara(Omnibox.hostDe(urlInicial).lowercase())
+        p.temaClaro = claro
+        val w = WebViewFondo(if (claro) android.view.ContextThemeWrapper(this, R.style.TemaWebClaro) else this)
         w.audioActivo = { audioReciente() }
         // Debe ir antes que cualquier otra llamada al WebView: la pestaña privada usa su propio perfil aislado.
         if (p.privada && perfilesOk) WebViewCompat.setProfile(w, PERFIL_PRIVADO)
@@ -1504,8 +1725,9 @@ class MainActivity : Activity() {
         s.javaScriptCanOpenWindowsAutomatically = false
         s.allowFileAccess = false
         s.allowContentAccess = false
-        s.setGeolocationEnabled(true)
-        s.safeBrowsingEnabled = true
+        // Con proxy, ni ubicación ni Safe Browsing (consulta a Google fuera del proxy).
+        s.setGeolocationEnabled(!Anonimato.configurado)
+        s.safeBrowsingEnabled = !Anonimato.configurado
         s.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         MotorWeb.sinCabeceraApp(s)
         s.cacheMode = if (p.privada) WebSettings.LOAD_NO_CACHE else WebSettings.LOAD_DEFAULT
@@ -1530,9 +1752,14 @@ class MainActivity : Activity() {
         w.setWebViewClient(ClienteWebPagina(p, ajustes, anfitrionWeb))
         w.setWebChromeClient(ClienteChromeWeb(p, ajustes, anfitrionChrome))
         w.setDownloadListener { url, ua, disposicion, mime, longitud ->
+            if (url.startsWith("data:", true)) {
+                // Enlaces <a download href="data:..."> (también en el visor de .html sin JavaScript): se decodifican y se guardan en Descargas.
+                controlDescargas.descargarData(url, disposicion, mime, p.privada)
+                return@setDownloadListener
+            }
             if (url.startsWith("blob:")) {
-                // Las descargas blob: solo se admiten en una aplicación web local (puente restringido a su origen).
-                if (p.appWeb) controlDescargas.descargarBlob(w, url, disposicion, mime) else toast("Este tipo de descarga no es compatible")
+                // Descargas blob:: en una aplicación web local, directas; en una web normal, tras confirmar (1.78.0).
+                if (p.appWeb) controlDescargas.descargarBlob(w, url, disposicion, mime) else controlDescargas.descargarBlobWeb(w, url, disposicion, mime, p.privada)
                 return@setDownloadListener
             }
             val descargaNormal = { controlDescargas.descargar(url, ua, disposicion, mime, p.privada, null, longitud) }
@@ -1554,7 +1781,13 @@ class MainActivity : Activity() {
         w.setOnTouchListener { v, ev -> alTocar(v as WebView, p, ev) }
         w.setOnLongClickListener { v -> menuContextual(v as WebView, p) }
         aplicarAjustesWeb(w)
-        if (p.appWeb) controlDescargas.instalarPuente(w) else anuncios.instalar(w)
+        if (p.appWeb) {
+            controlDescargas.instalarPuente(w)
+        } else {
+            anuncios.instalar(w)
+            anonimato.instalar(w)
+            controlDescargas.instalarPuenteWeb(w)
+        }
         agenteDev.instalar(w)
         silenciador.instalar(w, p.silenciada)
         silenciador.instalarDetector(w)
@@ -1569,7 +1802,7 @@ class MainActivity : Activity() {
         aplicarOscuro(w, oscuroPara(hostWeb))
         w.settings.blockNetworkImage = imagenesBloqueadas(w, hostWeb)
         w.settings.textZoom = ajustes.textoZoomEfectivo(hostWeb)
-        gestorCookies(w).setAcceptThirdPartyCookies(w, ajustes.cookiesTercerosEn(hostWeb))
+        gestorCookies(w).setAcceptThirdPartyCookies(w, ajustes.bloqueoPausadoEn(hostWeb) || ajustes.cookiesTercerosEn(hostWeb))
     }
 
     private fun aplicarOscuro(w: WebView, oscuro: Boolean) {
@@ -1580,10 +1813,17 @@ class MainActivity : Activity() {
         }
     }
 
+    /** ¿Debe el WebView de [host] usar el tema claro (modo «Claro»)? La regla del sitio manda; sin regla, el ajuste general de Aspecto. */
+    private fun claroPara(host: String): Boolean = when (ajustes.modoOscuroEn(host)) {
+        3 -> true
+        1, 2 -> false
+        else -> ajustes.modoPaginas == 2
+    }
+
     /** Oscurecer páginas en [host]: la regla del sitio (siempre / nunca) manda sobre el ajuste general. */
     private fun oscuroPara(host: String): Boolean = when (ajustes.modoOscuroEn(host)) {
         1 -> true
-        2 -> false
+        2, 3 -> false
         else -> ajustes.oscurecerPaginas
     }
 
@@ -1620,6 +1860,7 @@ class MainActivity : Activity() {
     private fun prepararNavegacion(p: Pestana, w: WebView, host: String) {
         val h = host.lowercase()
         val escritorio = p.escritorio ?: (h.isNotEmpty() && ajustes.escritorioEn(h))
+        revisarTemaClaro(p, h)
         if (escritorio != (w.settings.userAgentString == uaEscritorio)) {
             w.settings.userAgentString = if (escritorio) uaEscritorio else null
             w.settings.useWideViewPort = true
@@ -1628,7 +1869,41 @@ class MainActivity : Activity() {
         aplicarOscuro(w, oscuroPara(h))
         w.settings.blockNetworkImage = imagenesBloqueadas(w, h)
         w.settings.textZoom = ajustes.textoZoomEfectivo(h)
-        gestorCookies(w).setAcceptThirdPartyCookies(w, ajustes.cookiesTercerosEn(h))
+        gestorCookies(w).setAcceptThirdPartyCookies(w, ajustes.bloqueoPausadoEn(h) || ajustes.cookiesTercerosEn(h))
+    }
+
+    /** Hosts por pestaña para los que ya se ofreció cambiar el tema del WebView (un solo aviso por sitio y pestaña). */
+    private val avisoTemaPara = HashMap<Int, String>()
+
+    /**
+     * El modo «Claro» de un sitio se fija al crear el WebView. Si en esta pestaña se navega a un sitio que quiere otro tema que el del
+     * WebView actual, se ofrece recrear la pestaña (un aviso por sitio); al abrir el sitio en una pestaña nueva ya sale bien.
+     */
+    private fun revisarTemaClaro(p: Pestana, h: String) {
+        if (h.isEmpty() || p.sinConexion || p.appWeb || p.lectura || p.inicio) return
+        val quiere = claroPara(h)
+        if (quiere == p.temaClaro || avisoTemaPara[p.id] == h) return
+        avisoTemaPara[p.id] = h
+        avisoAccion.mostrar(
+            if (quiere) "«Claro» está activado en " + h + ". Aplicarlo recarga la pestaña" else "Esta pestaña sigue en modo claro. Volver al tema normal recarga la pestaña",
+            if (quiere) "Aplicar" else "Volver", 7000L
+        ) { recrearWeb(p) }
+    }
+
+    /** Crea de nuevo el WebView de la pestaña (el tema claro o normal se fija al crearlo) y vuelve a cargar su página. */
+    private fun recrearWeb(p: Pestana) {
+        val w = p.web ?: return
+        if (p.sinConexion || p.appWeb || p.lectura || p.inicio) return
+        val u = w.url?.takeIf { it.startsWith("http") } ?: p.url
+        if (u.isEmpty()) return
+        contenedor.removeView(w)
+        w.stopLoading()
+        w.destroy()
+        p.web = null
+        p.url = u
+        p.suspendida = true
+        p.estadoSuspendida = null
+        if (p === actual) activar(p)
     }
 
     /** Gestor de cookies del perfil al que pertenece el WebView (el privado tiene el suyo). */
@@ -1703,13 +1978,13 @@ class MainActivity : Activity() {
     }
 
     private fun nuevaPestana(url: String?, privada: Boolean = false): Pestana? {
-        if (url != null && esMarcadorLocal(url)) {
+        if (url != null && controlLocales.esMarcadorLocal(url)) {
             if (privada && url.contains("#app=")) {
                 // Una aplicación web local guarda datos en el perfil normal: no se abre en una pestaña privada.
                 toast("Las aplicaciones web locales no se abren en pestañas privadas")
                 return null
             }
-            abrirMarcadorLocal(url)
+            controlLocales.abrirMarcadorLocal(url)
             return null
         }
         return crearPestana(privada, url, false)
@@ -1750,6 +2025,9 @@ class MainActivity : Activity() {
             sonando = null
             manejadorSonando.removeCallbacks(tareaSonando)
             p.web?.let { restaurarVista(it) }
+        } else if (p.web?.parent != null) {
+            // Pestaña mantenida activa: seguía debajo de las demás; se trae al frente sin recrearla.
+            p.web?.let { restaurarVista(it) }
         }
         val w = webDe(p)
         if (w.parent == null) {
@@ -1760,6 +2038,11 @@ class MainActivity : Activity() {
         }
         if (p.suspendida) restaurarSuspendida(p, w)
         w.onResume()
+        calcularFondo()
+        aplicarMantenerActiva()
+        toqueAuto.revisarYa()
+        // Una pestaña abierta antes de cambiar el modo «Claro» (global o del sitio) ofrece recrearse al volver a ella.
+        if (p.cargada && p.url.startsWith("http")) revisarTemaClaro(p, Omnibox.hostDe(p.url).lowercase())
         if (!p.cargada) {
             p.cargada = true
             val pend = p.pendiente
@@ -1788,9 +2071,9 @@ class MainActivity : Activity() {
      * ya terminó de cargar y es una web normal.
      */
     private fun elegibleSuspension(p: Pestana): Boolean =
-        p !== actual && p !== sonando && p !== pestanaVoz && !p.privada && !p.inicio && !p.sinConexion && !p.appWeb && !p.lectura && !p.suena &&
+        p !== actual && p !== sonando && !controlLectura.leyendoVozDe(p) && !p.privada && !p.inicio && !p.sinConexion && !p.appWeb && !p.lectura && !p.suena &&
             !p.eligiendo && !p.oculta && p.web != null && p.progreso >= 100 && p.url.startsWith("http") &&
-            !ajustes.noSuspenderEn(Omnibox.hostDe(p.url))
+            !ajustes.noSuspenderEn(Omnibox.hostDe(p.url)) && !ajustes.mantenerActivoEn(Omnibox.hostDe(p.url))
 
     /**
      * Se llama solo con eventos (cambio de pestaña, app oculta, poca memoria del sistema), nunca con un temporizador.
@@ -1909,23 +2192,138 @@ class MainActivity : Activity() {
     }
 
     /**
+     * Con Tor elegido y OptimoTor instalada: la conecta (si no lo está ya). Devuelve true si OptimoTor se encarga (aunque haya fallado
+     * con un aviso) y false si no aplica (ajuste apagado u OptimoTor no instalada: entonces vale Orbot).
+     */
+    private fun gestionarOptimoTor(): Boolean {
+        if (!ajustes.anonTorAuto || !OptimoTorControl.instalado(this)) return false
+        if (!OptimoTorControl.permitido(this)) {
+            toast("OptimoTor está instalada pero Optimo no tiene permiso para controlarla: instálalas con la misma firma, OptimoTor primero")
+            return true
+        }
+        val e = OptimoTorControl.estado
+        if (e == OptimoTorControl.CONECTADO || e == OptimoTorControl.INICIANDO) {
+            OptimoTorControl.gestionado = true
+            return true
+        }
+        if (OptimoTorControl.iniciar(this)) toast("Conectando Tor con OptimoTor… las páginas se abrirán al terminar")
+        else toast("No se pudo abrir OptimoTor para conectar Tor")
+        return true
+    }
+
+    /** OptimoTor avisa de un cambio: al conectar se ajustan los puertos si son otros y se avisa; si falla, se dice. */
+    private fun alEventoTor(anterior: String) {
+        val e = OptimoTorControl.estado
+        if (e == OptimoTorControl.CONECTADO) {
+            if (Anonimato.configurado && Anonimato.direccionEfectiva(ajustes.anonProxy) != Anonimato.direccionAplicada) anonimato.aplicarProxy()
+            actual?.let { actualizarEscudo(it) }
+            if (anterior != e && Anonimato.tor) {
+                val salida = if (OptimoTorControl.ip.isNotEmpty()) ". Sales por " + OptimoTorControl.ip +
+                    (if (OptimoTorControl.pais.isNotEmpty()) " (" + OptimoTorControl.pais + ")" else "") else ""
+                toast("Tor conectado$salida")
+            }
+        } else if (e == OptimoTorControl.ERROR && anterior != e && Anonimato.tor) {
+            toast("OptimoTor no pudo conectar Tor: ábrela para ver el motivo")
+        }
+    }
+
+    /** Con proxy Tor activado: si Orbot no está escuchando, lo dice con un botón para abrirlo; si lo está, lo confirma. */
+    private fun avisarSiOrbotParado() {
+        val dir = ajustes.anonProxy
+        Thread {
+            val abiertos = OrbotControl.puertosAbiertos(dir)
+            runOnUiThread {
+                if (abiertos.isNotEmpty()) {
+                    toast("Proxy Tor activo (Orbot en marcha). Recarga las páginas abiertas")
+                } else if (!OrbotControl.instalado(this)) {
+                    toast("Proxy Tor activo, pero Orbot no está instalado: no cargará nada")
+                } else {
+                    avisoAccion.mostrar("Orbot no está en marcha: sin él no carga nada", "Abrir Orbot", 8000L) {
+                        if (!OrbotControl.abrir(this)) toast("No se pudo abrir Orbot")
+                    }
+                }
+            }
+        }.also { it.isDaemon = true }.start()
+    }
+
+    /**
      * Punto único para cargar una URL. Un sitio por http (salvo la red local) nunca se abre sin más:
      * con «HTTPS primero» se intenta https y, si falla, se pregunta; sin él, se pregunta directamente.
      */
+    /** Reglas de anonimato antes de cargar: .onion solo con Tor, y con proxy configurado nada sale por la conexión directa. */
+    private fun anonimatoPermiteCargar(p: Pestana, w: WebView, url: String, esEnlace: Boolean): Boolean {
+        if (!url.startsWith("http", ignoreCase = true)) return true
+        if (Anonimato.esOnion(Omnibox.hostDe(url)) && !Anonimato.tor) {
+            toast("Las direcciones .onion necesitan Tor: activa «Proxy o Tor» (Tor con SOCKS) en el escudo")
+            return false
+        }
+        if (Anonimato.configurado && Anonimato.esOnion(Omnibox.hostDe(url)) && url.startsWith("http://", ignoreCase = true) &&
+            ajustes.anonProxy.trim() == Anonimato.PROXY_TOR_HTTP
+        ) {
+            toast("Con el túnel HTTP de Tor las direcciones .onion por http:// pueden no abrir: usa «Tor (SOCKS)»")
+        }
+        if (!Anonimato.configurado) return true
+        if (Anonimato.proxyJava == null || Anonimato.webViewSinProxy) {
+            toast("El proxy no es válido o este WebView no lo admite: corrígelo en el escudo › Anonimato")
+            return false
+        }
+        if (p.privada && !ajustes.anonPrivadasProxy) {
+            toast("Con proxy activo las pestañas privadas no se abren (no se garantiza que usen el proxy). Se puede permitir en Anonimato")
+            return false
+        }
+        if (!Anonimato.puedeNavegar()) {
+            // El proxy del WebView aún se está aplicando (o Tor conectando): se espera en vez de salir por la conexión directa.
+            if (Anonimato.torEnArranque) toast("Tor está conectando: la página se abrirá en cuanto termine")
+            Anonimato.cuandoListo(Runnable { cargarUrl(p, w, url, esEnlace) })
+            return false
+        }
+        return true
+    }
+
     private fun cargarUrl(p: Pestana, w: WebView, url: String, esEnlace: Boolean = false) {
+        if (!anonimatoPermiteCargar(p, w, url, esEnlace)) return
+        if (cargarEnWebLimpia(p, w, url)) return
         val sinCifrar = url.startsWith("http://", ignoreCase = true)
         val host = Omnibox.hostDe(url).lowercase()
         prepararNavegacion(p, w, host)
         if (!sinCifrar || httpPermitido.contains(host) || Omnibox.esLocal(host)) {
-            w.loadUrl(url)
+            w.loadUrl(url, anonimato.cabeceras())
             return
         }
         if (ajustes.httpsPrimero) {
             p.mejoradoDesde = url
-            w.loadUrl("https://" + url.substring(7))
+            w.loadUrl("https://" + url.substring(7), anonimato.cabeceras())
         } else {
             preguntarHttp(p, w, url, null, esEnlace)
         }
+    }
+
+    /**
+     * YouTube no carga si se llega desde otra página en el mismo WebView, pero sí en uno recién creado (como al abrir en
+     * pestaña nueva): se recrea el de la pestaña. Se pierde el historial de «atrás» de esa pestaña.
+     */
+    private fun cargarEnWebLimpia(p: Pestana, w: WebView, url: String): Boolean {
+        if (p.web !== w || p.sinConexion || p.appWeb || p.lectura || p.esEmergente) return false
+        // Un WebView sin estrenar no tiene dirección: así no se recrea en bucle.
+        val anterior = w.url ?: return false
+        if (!esHostYoutube(Omnibox.hostDe(url)) || esHostYoutube(Omnibox.hostDe(anterior))) return false
+        contenedor.removeView(w)
+        w.stopLoading()
+        w.destroy()
+        p.web = null
+        p.inicio = false
+        p.url = url
+        p.pendiente = url
+        p.cargada = false
+        p.suspendida = false
+        p.estadoSuspendida = null
+        if (p === actual) activar(p)
+        return true
+    }
+
+    private fun esHostYoutube(host: String): Boolean {
+        val h = host.lowercase()
+        return h == "youtube.com" || h.endsWith(".youtube.com") || h == "youtu.be"
     }
 
     private fun preguntarHttp(p: Pestana, w: WebView, url: String, motivo: String?, esEnlace: Boolean) {
@@ -2003,6 +2401,8 @@ class MainActivity : Activity() {
 
     private fun fijarUrl(p: Pestana, url: String?) {
         if (url == null || p.sinConexion) return
+        // Dirección interna que el WebView da a las páginas generadas por la app: nunca se muestra en la barra.
+        if (url == "data:text/html;charset=utf-8;base64,") return
         if (p.appWeb && url.startsWith("http") && !AppLocal.esHostApp(Omnibox.hostDe(url).lowercase())) {
             // La pestaña salió de la aplicación web hacia otra web: vuelve a ser una pestaña normal.
             p.appWeb = false
@@ -2032,8 +2432,8 @@ class MainActivity : Activity() {
     }
 
     private fun cargarEnActual(url: String) {
-        if (esMarcadorLocal(url)) {
-            abrirMarcadorLocal(url)
+        if (controlLocales.esMarcadorLocal(url)) {
+            controlLocales.abrirMarcadorLocal(url)
             return
         }
         val p = actual
@@ -2065,12 +2465,12 @@ class MainActivity : Activity() {
             toast("No hay nada que guardar")
             return
         }
-        val urlM = urlMarcador(p, false)
+        val urlM = controlLocales.urlMarcador(p, false)
         if (urlM.isNotEmpty() && marcadores.contiene(urlM)) {
-            quitarMarcadorUrl(urlM)
+            controlLocales.quitarMarcadorUrl(urlM)
             toast("Marcador eliminado")
         } else {
-            val nueva = urlMarcador(p, true)
+            val nueva = controlLocales.urlMarcador(p, true)
             if (nueva.isEmpty()) return
             if (marcadores.contiene(nueva)) {
                 toast("Ya estaba en marcadores")
@@ -2096,7 +2496,20 @@ class MainActivity : Activity() {
         w.settings.useWideViewPort = true
         w.settings.loadWithOverviewMode = true
         if (p.inicio) mostrarInicio(p) else w.reload()
-        toast(if (ahora) "Versión de escritorio" else "Versión móvil")
+        val host = ReglasUsuario.clave(hostDePagina(p.url))
+        val pagina = !p.inicio && p.url.startsWith("http") && host.isNotEmpty() && !p.privada
+        if (pagina && ahora != ajustes.escritorioEn(host)) {
+            // Solo vale para esta pestaña: se ofrece dejarlo fijado para el sitio (así también vale en pestañas nuevas).
+            avisoAccion.mostrar(
+                if (ahora) "Versión de escritorio solo en esta pestaña" else "Versión móvil solo en esta pestaña", "Recordar en " + host, 7000L
+            ) {
+                ajustes.fijarEscritorioEn(host, ahora)
+                p.escritorio = null
+                toast((if (ahora) "Escritorio" else "Móvil") + " recordado para " + host)
+            }
+        } else {
+            toast(if (ahora) "Versión de escritorio" else "Versión móvil")
+        }
     }
 
     // ---------------------------------------------------------------- buscar en la pagina
@@ -2161,6 +2574,7 @@ class MainActivity : Activity() {
 
         override fun imagenesBloqueadas(p: Pestana): Boolean = p.web?.settings?.blockNetworkImage == true
         override fun escritorio(p: Pestana): Boolean = escritorioEfectivo(p)
+        override fun mantenerActiva(p: Pestana): Boolean = marcadaFondo(p)
         override fun buscador(): String = Omnibox.motor(ajustes.motor).nombre
         override fun arranque(): String = nombreArranque()
         override fun htmlLocales(): String = nombreModoHtmlLocal()
@@ -2177,7 +2591,7 @@ class MainActivity : Activity() {
         BuscadorUniversal(this, paleta, anfitrionBuscador, actual?.privada == true, consulta).mostrar()
     }
 
-    private val anfitrionBuscador = object : AnfitrionBuscador {
+    private val anfitrionBuscador = object : AnfitrionBuscador, ConCopia by comun, ConCompartir by comun {
         override fun pestanas(): List<Pestana> = ArrayList(pestanas)
         override fun activa(): Pestana? = actual
         override fun activar(p: Pestana) = this@MainActivity.activar(p)
@@ -2223,8 +2637,6 @@ class MainActivity : Activity() {
         override fun editarRegla(host: String) = mostrarReglasUsuario(host.ifEmpty { null })
         override fun ejecutar(a: AccionMenu) = ejecutarMenu(a)
         override fun abrirMenu(pagina: String) = abrirMenuLateral(pagina)
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun compartir(texto: String) = this@MainActivity.compartir(texto)
     }
 
     // ---------------------------------------------------------------- privacidad y datos (CentroPrivacidad.kt)
@@ -2241,16 +2653,12 @@ class MainActivity : Activity() {
         nuevoCentroPrivacidad(pagina, sitio, filtro).mostrar()
     }
 
-    private val anfitrionPrivacidad = object : AnfitrionPrivacidad {
+    private val anfitrionPrivacidad = object : AnfitrionPrivacidad, ConAviso by comun, ConCopia by comun, ConMenu by comun, ConAnuncios by comun {
         override fun pestana(): Pestana? = actual
-        override fun avisar(texto: String) = toast(texto)
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun volverAlMenu() = abrirMenuLateral()
         override fun paginasGuardadas() = abrirGuardados(PantallaGuardados.PAGINAS)
         override fun listasEnlaces() = abrirGuardados(PantallaGuardados.LISTAS)
         override fun reglasDe(sitio: String) = mostrarReglasUsuario(sitio)
         override fun almacenamientoDe(p: Pestana) = inspeccionarAlmacenamiento(p)
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
         override fun borrarSesionGuardada() = this@MainActivity.borrarSesionGuardada()
 
         override fun hostsAbiertos(): List<String> =
@@ -2295,7 +2703,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private val anfitrionAspecto = object : AnfitrionAspecto {
+    private val anfitrionAspecto = object : AnfitrionAspecto, ConAviso by comun, ConMenu by comun {
         override fun pestana(): Pestana? = actual
         override fun ocultarElemento() = ocultarElementoTocando()
 
@@ -2317,10 +2725,12 @@ class MainActivity : Activity() {
         override fun aplicarVisibilidad() = aplicarVisibilidadWeb()
 
         override fun aplicarOscurecer() {
+            avisoTemaPara.clear()
             for (q in pestanas) {
                 val w = q.web
                 if (w != null) aplicarAjustesWeb(w)
             }
+            actual?.let { q -> if (q.url.startsWith("http")) revisarTemaClaro(q, Omnibox.hostDe(q.url).lowercase()) }
         }
 
         override fun aplicarBarra() = this@MainActivity.aplicarBarra()
@@ -2340,11 +2750,9 @@ class MainActivity : Activity() {
             AccesosInicio.efectivos(ajustes, marcadores).filter { AccesosInicio.valido(it.second) }.take(ajustes.inicioMaxAccesos)
         override fun coloresInicio(): Colores = this@MainActivity.coloresInicio()
         override fun normalizarUrl(texto: String): String? = this@MainActivity.normalizarUrl(texto)
-        override fun avisar(texto: String) = toast(texto)
-        override fun volverAlMenu() = abrirMenuLateral()
     }
 
-    private val anfitrionPestanas = object : AnfitrionPestanas {
+    private val anfitrionPestanas = object : AnfitrionPestanas, ConAviso by comun, ConCopia by comun, ConCompartir by comun {
         override fun pestanas(): List<Pestana> = ArrayList(this@MainActivity.pestanas)
         override fun actual(): Pestana? = this@MainActivity.actual
         override fun titulo(p: Pestana): String = tituloDe(p)
@@ -2394,9 +2802,6 @@ class MainActivity : Activity() {
         }
 
         override fun usoHace(p: Pestana): Long = android.os.SystemClock.elapsedRealtime() - p.ultimoUsoMs
-        override fun compartir(url: String) = this@MainActivity.compartir(url)
-        override fun copiar(url: String) = this@MainActivity.copiar(url)
-        override fun avisar(texto: String) = toast(texto)
     }
 
     // ---------------------------------------------------------------- guardados (Guardados.kt)
@@ -2411,18 +2816,15 @@ class MainActivity : Activity() {
         ).mostrar()
     }
 
-    private val anfitrionGuardados = object : AnfitrionGuardados {
+    private val anfitrionGuardados = object : AnfitrionGuardados, ConAviso by comun, ConCopia by comun, ConMenu by comun, ConCompartir by comun {
         override fun abrir(url: String) = cargarEnActual(url)
 
         override fun abrirNueva(url: String) {
             nuevaPestana(url)
         }
 
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun compartir(url: String) = this@MainActivity.compartir(url)
-        override fun avisar(texto: String) = toast(texto)
-        override fun quitarMarcador(url: String) = quitarMarcadorUrl(url)
-        override fun esLocal(url: String): Boolean = esMarcadorLocal(url)
+        override fun quitarMarcador(url: String) = controlLocales.quitarMarcadorUrl(url)
+        override fun esLocal(url: String): Boolean = controlLocales.esMarcadorLocal(url)
 
         override fun descripcionLocal(url: String): String =
             if (url.contains("#app=")) "Archivo del dispositivo (aplicación web)" else "Archivo del dispositivo (sin conexión)"
@@ -2446,10 +2848,9 @@ class MainActivity : Activity() {
         override fun borrarHistorialDe(sitio: String) = limpieza.quitarHistorialDe(sitio)
         override fun cerradas(): Int = this@MainActivity.cerradas.size
         override fun reabrir() = mostrarCerradas()
-        override fun volverAlMenu() = abrirMenuLateral()
 
         override fun borrarDatosApp(espacio: String) = limpieza.borrarDatosSitio(AppLocal.host(espacio))
-        override fun quitarApp(espacio: String) = quitarAppRegistrada(espacio)
+        override fun quitarApp(espacio: String) = controlLocales.quitarAppRegistrada(espacio)
         override fun datosConservados(espacio: String): Boolean = (ajustes.conservadoDe(AppLocal.host(espacio)) and Conservar.DATOS) != 0
 
         override fun conservarDatos(espacio: String, v: Boolean) {
@@ -2474,8 +2875,9 @@ class MainActivity : Activity() {
             AccionMenu.CENTRO -> abrirCentro()
             AccionMenu.PRIVACIDAD -> abrirPrivacidad()
             AccionMenu.BUSCAR_PAGINA -> mostrarBusqueda()
-            AccionMenu.LEER -> if (p != null) abrirModoLectura(p)
+            AccionMenu.LEER -> if (p != null) controlLectura.abrir(p)
             AccionMenu.ESCRITORIO -> alternarEscritorio()
+            AccionMenu.MANTENER_ACTIVA -> alternarMantenerActiva()
             AccionMenu.PANTALLA -> entrarPaginaCompleta()
             AccionMenu.GUARDAR_SIN_CONEXION -> if (p != null) guardarSinConexion(p)
             AccionMenu.EXPORTAR_PAGINA -> if (p != null) ExportarPagina.mostrar(this, paleta, ajustes, p)
@@ -2492,10 +2894,25 @@ class MainActivity : Activity() {
                 }
             }
             AccionMenu.PERSONALIZAR -> if (p != null) mostrarPersonalizarSitio(p)
+            AccionMenu.COMPARTIR_REGLAS -> {
+                if (p != null && !p.inicio && p.url.startsWith("http")) controlCopia.compartirSitio(ReglasUsuario.clave(Omnibox.hostDe(p.url)))
+                else toast("Abre primero una página web")
+            }
+            AccionMenu.CORREO_TEMPORAL -> correo.abrir()
             AccionMenu.HERRAMIENTAS -> herramientas.alternar()
             AccionMenu.REPRODUCIR_MEDIO -> {
                 val medio = p?.medioDetectado
                 if (p != null && medio != null) controlMedios.elegirApp(medio, null, p, p.web?.settings?.userAgentString, p.titulo)
+            }
+            AccionMenu.GUARDAR_MEDIO -> {
+                val medio = p?.medioDetectado
+                if (p == null || medio == null || !EnlacesArchivo.esDescargable(medio) || ReproductorExterno.esMagnet(medio)) {
+                    toast("No hay un vídeo que se pueda guardar en esta página")
+                } else if (ReproductorExterno.esManifiesto(medio)) {
+                    controlDescargas.descargarFlujo(medio, p.web?.settings?.userAgentString, p.url, p.privada, p.titulo)
+                } else {
+                    controlDescargas.descargar(EnlacesArchivo.destino(medio), p.web?.settings?.userAgentString, null, null, p.privada)
+                }
             }
             AccionMenu.ABRIR_MEGA -> if (p != null) controlMedios.elegirApp(p.url, null, p, null, p.titulo)
             AccionMenu.PAGINAS_GUARDADAS -> abrirGuardados(PantallaGuardados.PAGINAS)
@@ -2515,11 +2932,15 @@ class MainActivity : Activity() {
             AccionMenu.PESTANAS -> mostrarPestanas()
             AccionMenu.INICIO_AJUSTES -> abrirAspecto(PanelAspecto.INICIO)
             AccionMenu.OSCURECER -> {
-                ajustes.oscurecerPaginas = !ajustes.oscurecerPaginas
+                // Interruptor entre «Normal» y «Oscurecer»; desde «Claro» pasa a «Oscurecer».
+                ajustes.modoPaginas = if (ajustes.modoPaginas == 1) 0 else 1
+                avisoTemaPara.clear()
                 for (q in pestanas) {
                     val w = q.web
                     if (w != null) aplicarAjustesWeb(w)
                 }
+                actual?.let { q -> if (q.url.startsWith("http")) revisarTemaClaro(q, Omnibox.hostDe(q.url).lowercase()) }
+                toast("Páginas web: " + listOf("normal", "oscurecer", "claro")[ajustes.modoPaginas])
             }
             AccionMenu.AHORRO -> {
                 ajustes.ahorroDatos = (ajustes.ahorroDatos + 1) % 3
@@ -2536,9 +2957,14 @@ class MainActivity : Activity() {
                 reinstalarDev()
                 toast("Recarga las páginas abiertas para aplicarlo")
             }
-            AccionMenu.COPIA -> mostrarCopiaSeguridad()
+            AccionMenu.COPIA -> controlCopia.mostrar()
             AccionMenu.ACERCA -> acercaDe()
             AccionMenu.BUSCADOR -> abrirBuscador()
+            AccionMenu.SCRIPTS_GLOBALES -> if (p != null) ScriptsSitio(this, paleta, anfitrionScripts, p, ReglasUsuario.GLOBAL).mostrar()
+            AccionMenu.SCRIPTS_SITIO -> {
+                val sitio = if (p != null && !p.inicio && p.url.startsWith("http")) ReglasUsuario.clave(Omnibox.hostDe(p.url)) else ""
+                if (p != null && sitio.isNotEmpty()) editarJsSitio(p, sitio) else toast("Abre primero una página web")
+            }
         }
     }
 
@@ -2579,6 +3005,8 @@ class MainActivity : Activity() {
         if (android.os.SystemClock.uptimeMillis() - q.nacidoMs > 15000L) return false
         val host = (uri.host ?: "").lowercase()
         if (host.isEmpty()) return false
+        // «Ver sin protección»: no se cierra nada en los sitios pausados (la emergente cuenta con el sitio de la pestaña que la abrió o con el suyo).
+        if (proteccionSitio.pausadoEn(q.url) || ajustes.bloqueoPausadoEn(host)) return false
         val anuncio = ajustes.bloquearAnuncios && AdBlock.bloquea(host)
         val esperado = q.enlaceEsperado
         val otroSitio = esperado != null && !mismoSitio(host, esperado)
@@ -2601,6 +3029,7 @@ class MainActivity : Activity() {
         val host = (uri.host ?: "").lowercase()
         if (host.isEmpty()) return false
         val actualHost = Omnibox.hostDe(p.url).lowercase()
+        if (ajustes.bloqueoPausadoEn(actualHost)) return false // «Ver sin protección»
         // El modo del sitio (si lo tiene) manda: «permitir todas» deja pasar; recomendado y estricto bloquean aunque el ajuste general no.
         val modoSitio = ajustes.emergentesEn(actualHost)
         if (modoSitio == 2) return false
@@ -2674,7 +3103,9 @@ class MainActivity : Activity() {
     private fun mostrarSegundoPlano() = abrirMultimedia(PanelMultimedia.SEGUNDO_PLANO)
     private fun mostrarAjustesLectura() = abrirMultimedia(PanelMultimedia.LECTURA)
 
-    private val anfitrionWeb = object : AnfitrionWeb {
+    private val anfitrionWeb = object : AnfitrionWeb, ConAviso by comun {
+        override fun ofrecerUserscript(p: Pestana, url: String) { this@MainActivity.ofrecerUserscript(p, url) }
+
         override fun paleta(): Paleta = paleta
         override fun uaEscritorio(): String = uaEscritorio
         override fun controlMedios(): ControlMedios = this@MainActivity.controlMedios
@@ -2697,7 +3128,7 @@ class MainActivity : Activity() {
 
         override fun abrirAspecto(pagina: String) = this@MainActivity.abrirAspecto(pagina)
         override fun abrirCentro() = this@MainActivity.abrirCentro()
-        override fun abrirMarcadorLocal(url: String) = this@MainActivity.abrirMarcadorLocal(url)
+        override fun abrirMarcadorLocal(url: String) = controlLocales.abrirMarcadorLocal(url)
         override fun abrirAppInstalada(id: String) {
             val x = AppsInstaladas.obtener(id)
             if (x != null) startActivity(AppsInstaladas.intentAbrir(this@MainActivity, x))
@@ -2714,17 +3145,10 @@ class MainActivity : Activity() {
         override fun quitarVista(v: WebView) = contenedor.removeView(v)
         override fun nuevoDialogo(): DialogoHoja = this@MainActivity.nuevoDialogo()
 
-        override fun detenerLecturaDe(p: Pestana) {
-            if (pestanaVoz === p) {
-                lector.parar()
-                pestanaVoz = null
-            }
-        }
+        override fun detenerLecturaDe(p: Pestana) = controlLectura.alNavegar(p)
 
         override fun agenteAlEmpezar(w: WebView) = agenteDev.alEmpezar(w)
         override fun silenciadorAlEmpezar(w: WebView, silenciada: Boolean) = silenciador.alEmpezar(w, silenciada)
-
-        override fun avisar(texto: String) = toast(texto)
 
         override fun devAlNavegar(p: Pestana) {
             if (p === actual && ::herramientas.isInitialized) herramientas.alNavegar()
@@ -2739,8 +3163,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private val anfitrionChrome = object : AnfitrionChrome {
-        override fun mensajeLectura(p: Pestana, texto: String) = alMensajeLectura(p, texto)
+    private val anfitrionChrome = object : AnfitrionChrome, ConAviso by comun {
+        override fun mensajeLectura(p: Pestana, texto: String) = controlLectura.alMensaje(p, texto)
 
         override fun esMensajeDelAgente(msg: String): Boolean =
             msg.startsWith(agenteDev.marca) || msg.take(40).contains(agenteDev.nonce)
@@ -2750,7 +3174,6 @@ class MainActivity : Activity() {
         }
 
         override fun contarEmergente(p: Pestana) = this@MainActivity.contarEmergente(p)
-        override fun avisar(texto: String) = toast(texto)
         override fun crearPestanaEmergente(p: Pestana, libre: Boolean): Pestana? = crearPestana(p.privada, null, true, libre)
 
         override fun mostrarEmergenteTras(nueva: Pestana, ms: Long) {
@@ -2814,10 +3237,8 @@ class MainActivity : Activity() {
         override fun ocultarVistaCompleta() = quitarPantallaCompleta()
     }
 
-    private val anfitrionControlMedios = object : AnfitrionControlMedios {
+    private val anfitrionControlMedios = object : AnfitrionControlMedios, ConAviso by comun, ConCopia by comun {
         override fun pestanaActual(): Pestana? = actual
-        override fun avisar(texto: String) = toast(texto)
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
         override fun cargarEnActual(url: String) = this@MainActivity.cargarEnActual(url)
         override fun opciones(titulo: String?, items: List<Pair<String, () -> Unit>>) = this@MainActivity.opciones(titulo, items)
         override fun nuevoDialogo(): DialogoHoja = this@MainActivity.nuevoDialogo()
@@ -2826,7 +3247,11 @@ class MainActivity : Activity() {
 
     private val controlMedios by lazy { ControlMedios(this, paleta, ajustes, anfitrionControlMedios) }
 
-    private val anfitrionMultimedia = object : AnfitrionMultimedia {
+    private val anfitrionControlLectura = object : AnfitrionControlLectura, ConAviso by comun {}
+
+    private val controlLectura by lazy { ControlLectura(this, ajustes, paleta, anfitrionControlLectura) }
+
+    private val anfitrionMultimedia = object : AnfitrionMultimedia, ConMenu by comun {
         override fun descripcionMedia(magnet: Boolean): String = controlMedios.descripcionModo(magnet)
         override fun elegirModoMedia(magnet: Boolean) = controlMedios.elegirModo(magnet)
         override fun nombresAudioPestanas(): List<String> = NOMBRES_AUDIO_PESTANAS
@@ -2842,25 +3267,8 @@ class MainActivity : Activity() {
 
         override fun abrirBateria() = abrirAjustesBateria()
 
-        override fun probarVoz() {
-            configurarVoz()
-            lector.alTerminar = { }
-            lector.leer("Hola. Así suena la lectura en voz alta de Optimo.", "")
-        }
-
-        override fun abrirAjustesVoz() {
-            try {
-                startActivity(Intent("com.android.settings.TTS_SETTINGS"))
-            } catch (e: Exception) {
-                try {
-                    startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
-                } catch (e2: Exception) {
-                    toast("No se pudieron abrir los ajustes de voz")
-                }
-            }
-        }
-
-        override fun volverAlMenu() = abrirMenuLateral()
+        override fun probarVoz() = controlLectura.probarVoz()
+        override fun abrirAjustesVoz() = controlLectura.abrirAjustesVoz()
     }
 
     private fun abrirAjustesBateria() {
@@ -2883,7 +3291,7 @@ class MainActivity : Activity() {
     private fun mostrarDominiosPropios() = abrirBloqueo(PanelBloqueo.DOMINIOS)
     private fun mostrarReglasUsuario(sitio: String? = null) = abrirBloqueo(PanelBloqueo.REGLAS, sitio)
 
-    private val anfitrionBloqueo = object : AnfitrionBloqueo {
+    private val anfitrionBloqueo = object : AnfitrionBloqueo, ConAviso by comun, ConAnuncios by comun {
         override fun actualizarListas(forzarCompilar: Boolean) = this@MainActivity.actualizarListas(forzarCompilar)
 
         override fun aplicarTecnicas() {
@@ -2891,9 +3299,9 @@ class MainActivity : Activity() {
             toast("Recarga la página para aplicar los cambios")
         }
 
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
-        override fun avisar(texto: String) = toast(texto)
         override fun volverAProteccion() = abrirCentro()
+        override fun compartirReglasSitio(sitio: String) = controlCopia.compartirSitio(sitio)
+        override fun importarReglasSitio(alTerminar: () -> Unit) = controlCopia.importarSitio(alTerminar)
     }
 
     private fun actualizarListas(forzarCompilar: Boolean) {
@@ -2911,7 +3319,10 @@ class MainActivity : Activity() {
     private fun reinstalarAnuncios() {
         for (q in pestanas) {
             val w = q.web
-            if (w != null) anuncios.instalar(w)
+            if (w != null) {
+                anuncios.instalar(w)
+                if (!q.appWeb) anonimato.instalar(w)
+            }
         }
     }
 
@@ -2952,11 +3363,8 @@ class MainActivity : Activity() {
     /** Interfaz del rastreador (configurar, progreso y resultados); el motor está en Rastreador.kt. */
     private val rastreoUI by lazy { RastreadorUI(this, paleta, ajustes, anfitrionRastreador) }
 
-    private val anfitrionRastreador = object : AnfitrionRastreador {
-        override fun avisar(texto: String) = toast(texto)
+    private val anfitrionRastreador = object : AnfitrionRastreador, ConAviso by comun, ConCopia by comun, ConCompartir by comun {
         override fun avisarConAccion(texto: String, boton: String, accion: () -> Unit) = avisoAccion.mostrar(texto, boton, 7000L, accion)
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun compartir(texto: String) = this@MainActivity.compartir(texto)
         override fun nuevaPestana(url: String, privada: Boolean) {
             this@MainActivity.nuevaPestana(url, privada)
         }
@@ -3297,114 +3705,6 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- copia de seguridad
 
-    private fun mostrarCopiaSeguridad() {
-        val items = ArrayList<Pair<String, () -> Unit>>()
-        items.add(Pair<String, () -> Unit>("Exportar a un archivo…", { confirmarExportar() }))
-        items.add(Pair<String, () -> Unit>("Importar desde un archivo…", { elegirArchivoCopia() }))
-        opciones("Copia de seguridad\nMarcadores, reglas de sitios y anuncios, y ajustes. No incluye historial, cookies ni permisos de sitios.", items)
-    }
-
-    private fun confirmarExportar() {
-        nuevoDialogo()
-            .setTitle("Exportar copia")
-            .setMessage(
-                "El archivo se guarda SIN cifrar (texto legible) con tus marcadores, reglas y ajustes. " +
-                    "Guárdalo en un sitio privado y no lo compartas. No incluye historial, cookies, contraseñas ni permisos."
-            )
-            .setPositiveButton("Exportar") { _, _ ->
-                val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
-                i.addCategory(Intent.CATEGORY_OPENABLE)
-                i.type = "application/json"
-                i.putExtra(
-                    Intent.EXTRA_TITLE,
-                    "optimo-copia-" + java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date()) + ".json"
-                )
-                try {
-                    startActivityForResult(i, REQ_EXPORTAR)
-                } catch (e: Exception) {
-                    toast("Este móvil no tiene selector de archivos")
-                }
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
-    }
-
-    private fun elegirArchivoCopia() {
-        val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
-        i.addCategory(Intent.CATEGORY_OPENABLE)
-        i.type = "*/*"
-        try {
-            startActivityForResult(i, REQ_IMPORTAR)
-        } catch (e: Exception) {
-            toast("Este móvil no tiene selector de archivos")
-        }
-    }
-
-    private fun escribirCopia(uri: Uri) {
-        try {
-            val j = JSONObject()
-            j.put("optimo", 1)
-            j.put("fecha", System.currentTimeMillis())
-            j.put("ajustes", ajustes.exportarJson())
-            j.put("marcadores", marcadores.exportarJson())
-            j.put("reglas", ReglasUsuario.exportarJson())
-            val bytes = j.toString(2).toByteArray(Charsets.UTF_8)
-            val salida = contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("sin salida")
-            salida.use { it.write(bytes) }
-            toast("Copia guardada (" + (bytes.size / 1024 + 1) + " KB)")
-        } catch (e: Exception) {
-            toast("No se pudo guardar la copia")
-        }
-    }
-
-    /** Lee y valida la copia (máx. 5 MB) y pide confirmación antes de aplicarla. */
-    private fun leerCopia(uri: Uri) {
-        val j: JSONObject? = try {
-            val entrada = contentResolver.openInputStream(uri) ?: throw java.io.IOException("sin entrada")
-            val buf = java.io.ByteArrayOutputStream()
-            entrada.use { f ->
-                val b = ByteArray(8192)
-                while (true) {
-                    val n = f.read(b)
-                    if (n < 0) break
-                    buf.write(b, 0, n)
-                    if (buf.size() > 5 * 1024 * 1024) throw java.io.IOException("demasiado grande")
-                }
-            }
-            JSONObject(buf.toString("UTF-8"))
-        } catch (e: Exception) {
-            null
-        }
-        if (j == null || j.optInt("optimo", 0) != 1) {
-            toast("No es una copia válida de Optimo")
-            return
-        }
-        val nM = j.optJSONObject("marcadores")?.optJSONArray("marcadores")?.length() ?: 0
-        val r = j.optJSONObject("reglas")
-        val nR = (r?.optJSONArray("ocultar")?.length() ?: 0) + (r?.optJSONArray("estilos")?.length() ?: 0) +
-            (r?.optJSONArray("dominios")?.length() ?: 0)
-        val nA = j.optJSONObject("ajustes")?.optJSONArray("valores")?.length() ?: 0
-        nuevoDialogo()
-            .setTitle("Importar copia")
-            .setMessage(
-                "La copia tiene " + nM + " marcadores, " + nR + " reglas y " + nA + " ajustes.\n\n" +
-                    "Marcadores y reglas se AÑADEN a los que ya tienes (no se borra nada ni se duplican los repetidos). " +
-                    "Los ajustes de la copia sustituyen a los actuales. Importa solo copias que hayas hecho tú."
-            )
-            .setPositiveButton("Importar") { _, _ ->
-                try {
-                    val ra = ajustes.importarJson(j.optJSONObject("ajustes") ?: JSONObject())
-                    val rm = marcadores.importarJson(j.optJSONObject("marcadores") ?: JSONObject())
-                    val rr = ReglasUsuario.importarJson(j.optJSONObject("reglas") ?: JSONObject())
-                    toast("Importado: " + rm.second + " marcadores, " + rr + " reglas, " + ra + " ajustes. Reinicia Optimo para aplicarlo todo")
-                } catch (e: Exception) {
-                    toast("No se pudo importar la copia")
-                }
-            }
-            .setNegativeButton("Cancelar", null)
-            .show()
-    }
-
     // ---------------------------------------------------------------- privacidad y datos guardados
 
 
@@ -3494,7 +3794,8 @@ class MainActivity : Activity() {
             .setTitle("Optimo " + versionInstalada())
             .setMessage(
                 "Navegador ligero sobre WebView (motor Chromium).\n" +
-                    "Motor en uso: " + (MotorWeb.estado()?.detalle() ?: "desconocido") + "\n\n" +
+                    "Motor en uso: " + (MotorWeb.estado()?.detalle() ?: "desconocido") + "\n" +
+                    "Funciones: " + AplicacionTV.funcionesMotor() + "\n\n" +
                     "• Bloqueador de anuncios y rastreadores por dominio (" + (AdBlock.TOTAL + ListasManager.filtro.totalDominios) + " dominios, con las listas descargadas), con técnicas extra: vídeo de anuncio sustituido por uno vacío válido, scripts sustitutos, ocultar huecos y saltar anuncios (se eligen en Ajustes). Mantén pulsado un anuncio para ocultarlo o bloquear su dominio.\n" +
                     "• Ventanas emergentes: cierra las pestañas de anuncios, limita una por toque y bloquea redirecciones automáticas (Ajustes › Protección y privacidad; por sitio desde el escudo de la barra).\n" +
                     "• Silenciar pestañas: altavoz en la barra de direcciones (aparece si la pestaña suena o está silenciada), en el candado y en la lista de pestañas.\n" +
@@ -3590,7 +3891,7 @@ class MainActivity : Activity() {
             toast("No hay nada que guardar")
             return
         }
-        val urlM = urlMarcador(p, false)
+        val urlM = controlLocales.urlMarcador(p, false)
         val existente = if (urlM.isEmpty()) null else marcadores.buscar(urlM)
         if (existente != null) {
             editorMarcador.editar("Editar marcador", existente.titulo, existente.url, existente.carpeta) { t, u, c ->
@@ -3600,7 +3901,7 @@ class MainActivity : Activity() {
                 ok
             }
         } else {
-            val nueva = urlMarcador(p, true)
+            val nueva = controlLocales.urlMarcador(p, true)
             if (nueva.isEmpty()) return
             editorMarcador.editar("Guardar marcador", tituloDe(p), nueva, 0L) { t, u, c ->
                 val ok = marcadores.agregar(t, u, c)
@@ -3799,11 +4100,119 @@ class MainActivity : Activity() {
         }
     }
 
-    private val anfitrionCapas = object : AnfitrionCapas {
+    /** Scripts del sitio: lista, editor e importación (ver ScriptsSitio.kt). Cada uno se ejecuta en cada visita (MotorAnuncios.guionJs). */
+    private fun editarJsSitio(p: Pestana, sitio: String) {
+        ScriptsSitio(this, paleta, anfitrionScripts, p, sitio).mostrar()
+    }
+
+    private val anfitrionScripts: AnfitrionScripts = object : AnfitrionScripts, ConAviso by comun {
+        override fun reinstalar() {
+            reinstalarAnuncios()
+            // Librerías de @require que aún no estén en el móvil: se bajan una vez y se reinstalan los scripts.
+            LibreriasScripts.completar(ReglasUsuario.listaJs()) { n, fallos ->
+                runOnUiThread {
+                    if (n > 0) {
+                        reinstalarAnuncios()
+                        toast(if (n == 1) "Librería del script descargada" else "$n librerías de scripts descargadas")
+                    }
+                    if (fallos.isNotEmpty()) toast("No se pudo bajar una librería: " + fallos[0])
+                }
+            }
+            LibreriasScripts.limpiar(ReglasUsuario.listaJs())
+        }
+
+        override fun probar(p: Pestana, js: String, alTerminar: (String?) -> Unit) {
+            val w = p.web
+            if (w == null) alTerminar("no hay página abierta para probarlo") else anuncios.probarJs(w, js, alTerminar)
+        }
+
+        override fun importar(sitio: String, alVolver: () -> Unit) { importarScript.elegir(sitio, alVolver) }
+
+        override fun exportar(nombre: String, texto: String) { exportarScript(nombre, texto) }
+    }
+
+    private var scriptPorExportar: String? = null
+
+    /** Lo que un script con permiso puede pedirle a la app (GM_openInTab, GM_notification, GM_setClipboard, GM_download). */
+    private val accionesScripts = object : AccionesScripts {
+        private fun privadaDe(v: WebView?): Boolean = v != null && pestanas.any { it.web === v && it.privada }
+
+        override fun abrirPestana(vista: WebView?, url: String, segundoPlano: Boolean) {
+            val priv = privadaDe(vista)
+            val p = if (segundoPlano) crearPestana(priv, url, false, false) else crearPestana(priv, url, false)
+            if (p != null) {
+                // En segundo plano no se activa nada: se repinta la barra para que el contador de pestañas ya la cuente.
+                if (segundoPlano) actualizarUi()
+                toast(if (segundoPlano) "Un script abrió una pestaña en segundo plano" else "Un script abrió una pestaña")
+            }
+        }
+
+        override fun aviso(script: String, titulo: String, texto: String) {
+            toast(script + ": " + (if (titulo.isNotEmpty()) "$titulo · " else "") + texto)
+        }
+
+        override fun copiar(script: String, texto: String) {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("script", texto))
+            toast("«$script» copió un texto")
+        }
+
+        override fun descargar(vista: WebView?, url: String, nombre: String) {
+            controlDescargas.descargar(url, vista?.settings?.userAgentString, null, null, privadaDe(vista), nombre.ifEmpty { null })
+        }
+    }
+
+    /** Guarda un script como archivo .user.js donde elija el usuario (selector del sistema). */
+    private fun exportarScript(nombre: String, texto: String) {
+        scriptPorExportar = texto
+        val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+        i.addCategory(Intent.CATEGORY_OPENABLE)
+        i.type = "text/javascript"
+        i.putExtra(Intent.EXTRA_TITLE, nombre)
+        try {
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, REQ_EXPORTAR_SCRIPT)
+        } catch (e: Exception) {
+            scriptPorExportar = null
+            toast("Este móvil no tiene selector de archivos")
+        }
+    }
+
+    private fun escribirScript(uri: Uri, texto: String) {
+        try {
+            contentResolver.openOutputStream(uri, "wt")?.use { it.write(texto.toByteArray(Charsets.UTF_8)) }
+            toast("Script exportado")
+        } catch (e: Exception) {
+            toast("No se pudo guardar el archivo")
+        }
+    }
+
+    /** Enlace tocado a un .user.js: se baja el texto (sin cookies, con ClienteSeguro) y se muestra para revisarlo antes de instalar. */
+    private fun ofrecerUserscript(p: Pestana, url: String) {
+        toast("Leyendo el script…")
+        val ua = p.web?.settings?.userAgentString
+        val origen = RedSegura.hostDe(p.url)
+        Thread {
+            val r = CodigoScript.bajar(url, origen, ua)
+            runOnUiThread {
+                when (r) {
+                    is CodigoScript.Resultado.Texto -> when {
+                        r.texto.isBlank() -> toast("El archivo está vacío")
+                        r.texto.length > ReglasUsuario.MAX_JS -> toast("El script es demasiado largo (máximo " + ReglasUsuario.MAX_JS + " caracteres)")
+                        else -> importarScript.revisarTexto(r.texto, null, null)
+                    }
+                    is CodigoScript.Resultado.Grande -> toast("El script pesa demasiado para instalarlo")
+                    is CodigoScript.Resultado.Error -> toast("No se pudo leer el script: " + r.motivo)
+                }
+            }
+        }.start()
+    }
+
+    private val importarScript: ImportarUserscript by lazy { ImportarUserscript(this, paleta, anfitrionScripts) }
+
+    private val anfitrionCapas = object : AnfitrionCapas, ConAviso by comun, ConAnuncios by comun {
         override fun scriptMuros(): String = anuncios.scriptMuros()
         override fun aplicarCss(web: WebView, css: String) = anuncios.aplicarCssAhora(web, css)
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
-        override fun avisar(texto: String) = toast(texto)
     }
 
     private val capas by lazy { CapasPagina(this, paleta, anfitrionCapas) }
@@ -3815,7 +4224,7 @@ class MainActivity : Activity() {
 
     private val avisoAccion by lazy { AvisoConAccion(this, raizVista) }
 
-    private val anfitrionElementos = object : AnfitrionElementos {
+    private val anfitrionElementos = object : AnfitrionElementos, ConAviso by comun, ConAnuncios by comun {
         override fun avisarConAccion(texto: String, boton: String, accion: () -> Unit) = avisoAccion.mostrar(texto, boton, 7000L, accion)
 
         override fun scriptElemento(x: Float, y: Float, nivel: Int): String = anuncios.scriptElemento(x, y, nivel)
@@ -3824,21 +4233,25 @@ class MainActivity : Activity() {
         override fun escala(web: WebView): Float = if (web.scale > 0f) web.scale else resources.displayMetrics.density
 
         override fun aplicarReglas(web: WebView, host: String) = anuncios.aplicarAhora(web, host)
+        override fun ocultarSiempre(web: WebView, host: String, sitio: String, sel: String): String =
+            this@MainActivity.ocultarSiempre(web, host, sitio, sel)
         override fun aplicarCss(web: WebView, css: String) = anuncios.aplicarCssAhora(web, css)
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
+        override fun estiloRapido(web: WebView, p: Pestana, sel: String) = herramientas.abrirEstiloRapido(sel)
 
         override fun editarCss(titulo: String, inicial: String, pista: String, conAyuda: Boolean, alGuardar: (String) -> Unit) =
             this@MainActivity.editarCss(titulo, inicial, pista, conAyuda, alGuardar)
 
-        override fun avisar(texto: String) = toast(texto)
     }
 
     private val elementos by lazy { ElementosPagina(this, paleta, anfitrionElementos) }
 
-    private val anfitrionSitio = object : AnfitrionSitio {
+    private val anfitrionSitio = object : AnfitrionSitio, ConAviso by comun, ConAnuncios by comun {
         override fun recargar(p: Pestana, sitio: String) {
             val w = p.web
-            if (w != null) {
+            if (w != null && claroPara(sitio) != p.temaClaro && !p.sinConexion && !p.appWeb && !p.lectura && !p.inicio) {
+                // El modo «Claro» cambió: el WebView se crea de nuevo con el tema que toca.
+                recrearWeb(p)
+            } else if (w != null) {
                 prepararNavegacion(p, w, sitio)
                 w.reload()
             }
@@ -3846,7 +4259,6 @@ class MainActivity : Activity() {
         }
 
         override fun aplicarTexto() = anfitrionAspecto.aplicarTexto()
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
 
         override fun elegirElemento(p: Pestana) {
             p.eligiendo = true
@@ -3857,13 +4269,9 @@ class MainActivity : Activity() {
         override fun quitarCapa(p: Pestana) = quitarMuros(p)
         override fun reglasDe(sitio: String) = mostrarReglasUsuario(sitio)
         override fun editarCss(p: Pestana, sitio: String) = editarCssSitio(p, sitio)
+        override fun editarJs(p: Pestana, sitio: String) = editarJsSitio(p, sitio)
         override fun datosDelSitio(sitio: String) = abrirPrivacidad(CentroPrivacidad.SITIO, sitio)
-        override fun avisar(texto: String) = toast(texto)
     }
-
-    // ---------------------------------------------------------------- ajustes de lectura y voz
-
-    private fun factor(v: Int): String = String.format(java.util.Locale.getDefault(), "%.1f×", v / 100.0)
 
     // ---------------------------------------------------------------- excepciones de bloqueo (permitir dominios)
 
@@ -3884,6 +4292,28 @@ class MainActivity : Activity() {
 
     // ---------------------------------------------------------------- reglas permanentes desde las herramientas de desarrollo
 
+    /**
+     * Único flujo de «Ocultar siempre en este sitio»: lo usan el selector de «Personalizar este sitio» y las herramientas de
+     * desarrollo. Guarda la regla, la aplica ya y avisa con «Deshacer». Devuelve un mensaje si no se guardó (vacío si ya avisó).
+     */
+    private fun ocultarSiempre(w: WebView, host: String, sitio: String, sel: String): String {
+        if (!ReglasUsuario.agregarOcultar(sitio, sel)) return "Ya estaba oculto en $sitio"
+        reinstalarAnuncios()
+        anuncios.aplicarAhora(w, host)
+        avisoAccion.mostrar("Oculto en $sitio", "Deshacer", 7000L) {
+            // Se quita la regla y se recarga para que el elemento vuelva a verse (las hojas inyectadas no se pueden retirar una a una).
+            ReglasUsuario.quitarOcultar(sitio, sel)
+            reinstalarAnuncios()
+            try {
+                w.reload()
+            } catch (e: Exception) {
+                // La pestaña ya se cerró.
+            }
+            toast("Deshecho")
+        }
+        return ""
+    }
+
     /** Guarda una regla del sitio abierto (la misma que «Personalizar este sitio») y la aplica ya en la página. */
     private fun reglaDevTools(modo: String, a: String, b: String): String {
         val p = actual ?: return "No hay pestaña activa"
@@ -3896,24 +4326,36 @@ class MainActivity : Activity() {
         val host = (try { Uri.parse(w.url ?: p.url).host } catch (e: Exception) { null } ?: "").lowercase()
         val sitio = ReglasUsuario.clave(host)
         if (sitio.isEmpty()) return "Solo se guardan reglas en páginas http/https"
-        val nuevo: Boolean
-        val css: String
-        when (modo) {
-            "ocultar" -> {
-                nuevo = ReglasUsuario.agregarOcultar(sitio, a)
-                css = a + "{display:none!important}"
-            }
-            "estilo" -> {
-                nuevo = ReglasUsuario.agregarCss(sitio, a, b)
-                css = b
-            }
-            "cssPropio" -> {
-                nuevo = ReglasUsuario.fijarCssPropio(sitio, a)
-                css = a
-            }
-            else -> return "Regla desconocida"
+        if (modo == "bloquearUrl") {
+            // Desde la pestaña Red: a = trozo de URL que se bloquea en este sitio (no hace falta reinstalar nada: se mira en cada petición).
+            return if (ReglasUsuario.agregarUrl(sitio, a)) "Bloqueado en $sitio lo que contenga «" + a.trim().lowercase() + "». Recarga la página (Reglas de este sitio)"
+            else "No se guardó: ha de tener 3 caracteres o más y no estar ya guardada"
         }
-        if (!nuevo) return if (modo == "cssPropio") "El CSS es demasiado largo (máximo 20 000 caracteres)" else "Esa regla ya estaba guardada en $sitio"
+        if (modo == "toque") {
+            // Desde Elementos: a = texto del elemento, b = selector (uno de los dos puede ir vacío).
+            return if (ReglasUsuario.agregarToque(sitio, a, b)) {
+                reinstalarAnuncios()
+                "Toque automático guardado para $sitio (Reglas de este sitio). Recarga la página para el aviso inmediato"
+            } else "No se guardó: escribe un texto o usa el selector, y no repitas una regla"
+        }
+        if (modo == "jsPropio") {
+            // Desde la consola de las herramientas de desarrollo: se añade al final del script «Consola» del sitio (lo crea si no existe).
+            val codigo = a.trim()
+            if (codigo.isEmpty()) return "No hay código que guardar"
+            return when (ReglasUsuario.anexarJsConsola(sitio, codigo)) {
+                1 -> "Ese código ya está en el script «" + ReglasUsuario.NOMBRE_CONSOLA + "» de $sitio"
+                2 -> "No se guardó: el script es demasiado largo (máximo " + ReglasUsuario.MAX_JS + " caracteres) o hay demasiados scripts"
+                else -> {
+                    reinstalarAnuncios()
+                    "Añadido al script «" + ReglasUsuario.NOMBRE_CONSOLA + "» de $sitio. Se ejecutará en tus visitas (Personalizar este sitio › Scripts)"
+                }
+            }
+        }
+        // Ocultar un elemento tiene un único flujo, el mismo que «Personalizar este sitio» (con «Deshacer»); vacío = ya avisó.
+        if (modo == "ocultar") return ocultarSiempre(w, host, sitio, a)
+        if (modo != "estilo") return "Regla desconocida"
+        val css = b
+        if (!ReglasUsuario.agregarCss(sitio, a, b)) return "Esa regla ya estaba guardada en $sitio"
         reinstalarAnuncios()
         if (css.isNotBlank()) anuncios.aplicarCssAhora(w, css)
         return "Guardado en $sitio. Se aplicará en tus visitas (Reglas de este sitio)"
@@ -3923,105 +4365,18 @@ class MainActivity : Activity() {
 
     private val proteccionSitio by lazy { ProteccionSitio(ajustes, anfitrionProteccion) }
 
-    private val anfitrionProteccion = object : AnfitrionProteccionSitio {
-        override fun reinstalarAnuncios() = this@MainActivity.reinstalarAnuncios()
+    private val anfitrionProteccion = object : AnfitrionProteccionSitio, ConAviso by comun, ConAnuncios by comun {
         override fun recargarPestanas(condicion: (String) -> Boolean) {
             for (q in pestanas) {
                 val w = q.web ?: continue
                 if (condicion(q.url)) w.reload()
             }
         }
-        override fun avisar(texto: String) = toast(texto)
         override fun opciones(titulo: String, items: List<Pair<String, () -> Unit>>) = this@MainActivity.opciones(titulo, items)
         override fun abrirCentro() = this@MainActivity.abrirCentro()
     }
 
     // ---------------------------------------------------------------- capas que tapan la página (muros anti-bloqueador, modales)
-
-    // ---------------------------------------------------------------- modo lectura
-
-    private fun abrirModoLectura(p: Pestana) {
-        val w = p.web
-        if (w == null || p.inicio) {
-            toast("Abre primero una página")
-            return
-        }
-        w.evaluateJavascript(Lectura.guion(this, ajustes, paleta.oscuro)) { r ->
-            val v = (r ?: "").trim('"')
-            if (v == "ok") {
-                p.lectura = true
-            } else if (v == "cerrado") {
-                p.lectura = false
-            } else if (v == "vacio") {
-                toast("Esta página no parece un artículo")
-            } else {
-                toast("No se pudo abrir el modo lectura")
-            }
-        }
-    }
-
-    /** Mensajes «optimo-lectura:…» que envía la vista de lectura por la consola de la página. */
-    private fun alMensajeLectura(p: Pestana, m: String) {
-        if (m.startsWith("prefs:")) {
-            Lectura.guardarPrefs(ajustes, m.substring(6))
-        } else if (m == "cerrar") {
-            p.lectura = false
-            if (pestanaVoz === p) {
-                lector.parar()
-                pestanaVoz = null
-            }
-        } else if (m == "voz" && p.lectura) {
-            alternarVoz(p)
-        }
-    }
-
-    /** Pone al lector la velocidad y el tono de Ajustes y los avisos de fin y de fallo. */
-    private fun configurarVoz() {
-        lector.velocidad = ajustes.vozVelocidad / 100f
-        lector.tono = ajustes.vozTono / 100f
-        lector.alFallo = { motivo -> toast(motivo) }
-        lector.alTerminar = {
-            val q = pestanaVoz
-            pestanaVoz = null
-            if (q != null) marcarVoz(q, false)
-        }
-    }
-
-    private fun marcarVoz(p: Pestana, activa: Boolean) {
-        p.web?.evaluateJavascript("window.__optimoLectura&&window.__optimoLectura.voz(" + activa + ")", null)
-    }
-
-    private fun alternarVoz(p: Pestana) {
-        if (lector.hablando && pestanaVoz === p) {
-            lector.parar()
-            pestanaVoz = null
-            marcarVoz(p, false)
-            return
-        }
-        val w = p.web ?: return
-        w.evaluateJavascript("window.__optimoLectura?window.__optimoLectura.texto():''") { crudo ->
-            var texto = ""
-            var idioma = ""
-            try {
-                val v = org.json.JSONTokener(crudo ?: "null").nextValue()
-                if (v is String && v.isNotEmpty()) {
-                    val o = org.json.JSONObject(v)
-                    texto = o.optString("texto")
-                    idioma = o.optString("lang")
-                }
-            } catch (e: Exception) {
-                texto = ""
-            }
-            if (texto.isEmpty()) {
-                toast("No hay texto para leer")
-            } else {
-                pestanaVoz = p
-                configurarVoz()
-                lector.leer(texto, idioma)
-                marcarVoz(p, true)
-            }
-        }
-    }
 
     // ---------------------------------------------------------------- descargas, externos, intents
 
@@ -4035,7 +4390,7 @@ class MainActivity : Activity() {
             if (d != null) {
                 val esquema = d.scheme?.lowercase()
                 if (esquema == "content" || esquema == "file") {
-                    if (ajustes.rechazarRutasPropias && rutaPropia(d)) toast("Archivo bloqueado por seguridad") else abrirArchivoLocal(d, i.type?.lowercase())
+                    if (ajustes.rechazarRutasPropias && controlLocales.rutaPropia(d)) toast("Archivo bloqueado por seguridad") else controlLocales.abrirArchivoLocal(d, i.type?.lowercase())
                 } else {
                     abrirDesdeFuera(d.toString())
                 }
@@ -4046,275 +4401,9 @@ class MainActivity : Activity() {
         }
     }
 
-    // ---------------------------------------------------------------- archivos .html del dispositivo (abrir con Optimo)
-
-    private val MAX_ARCHIVO_LOCAL = 20L * 1024 * 1024
-
-    /** Nombre legible del archivo (el del gestor de archivos si lo da), limpio para mostrar y para usarlo de título. */
-    private fun nombreDeArchivo(uri: Uri): String {
-        var nombre: String? = null
-        try {
-            if (uri.scheme == "content") {
-                contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
-                    if (c.moveToFirst()) nombre = c.getString(0)
-                    Unit
-                }
-            }
-        } catch (e: Exception) {
-            nombre = null
-        }
-        if (nombre.isNullOrBlank()) nombre = uri.lastPathSegment
-        val limpio = (nombre ?: "archivo.html").replace(Regex("[^\\p{L}\\p{N} ._()\\-]"), "_")
-        return if (limpio.isBlank()) "archivo.html" else limpio.take(80)
-    }
-
-    /** ¿Hay un <script en los primeros 4 MB del archivo? Sirve para avisar antes de abrirlo con JavaScript. */
-    private fun contieneScripts(archivo: File): Boolean {
-        return try {
-            archivo.inputStream().use { ins ->
-                val buf = ByteArray(4 * 1024 * 1024)
-                var leidos = 0
-                while (leidos < buf.size) {
-                    val n = ins.read(buf, leidos, buf.size - leidos)
-                    if (n < 0) break
-                    leidos += n
-                }
-                String(buf, 0, leidos, Charsets.ISO_8859_1).lowercase().contains("<script")
-            }
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    /**
-     * Un .html del dispositivo abierto desde otra app (gestor de archivos, descargas…). Se copia a la caché (máximo 20 MB) y se muestra
-     * en el visor sin red. Los recursos de la misma carpeta (imágenes, estilos) no se cargan: Android solo da acceso al archivo.
-     */
-    /** Con «Rechazar rutas a datos privados» (Protección) activado, rechaza, sin preguntar nada, las rutas `file://` que apuntan a los datos privados de Optimo (ajustes, sesión, bases de datos). */
-    private fun rutaPropia(uri: Uri): Boolean {
-        if (uri.scheme != "file") return false
-        val ruta = try { File(uri.path ?: "").canonicalPath } catch (e: Exception) { "" }
-        val propias = listOfNotNull(applicationInfo.dataDir, filesDir.parent).map { File(it).canonicalPath }
-        return ruta.isEmpty() || propias.any { ruta == it || ruta.startsWith(it + File.separator) }
-    }
-
-    private fun abrirArchivoLocal(uri: Uri, tipo: String?) {
-        val nombre = nombreDeArchivo(uri)
-        val minuscula = nombre.lowercase()
-        val esZip = tipo == "application/zip" || tipo == "application/x-zip-compressed" || minuscula.endsWith(".zip")
-        if (esZip) {
-            // Un .zip: se ofrece instalarlo como aplicación local (la hoja de siempre, con confirmación).
-            InstalarApp.desdeUri(this, paleta, ajustes, uri) { avisoPwa.refrescar() }
-            return
-        }
-        val esHtml = tipo == "text/html" || tipo == "application/xhtml+xml" ||
-            minuscula.endsWith(".html") || minuscula.endsWith(".htm") || minuscula.endsWith(".xhtml")
-        if (!esHtml) {
-            toast("Optimo solo abre archivos HTML desde el dispositivo")
-            return
-        }
-        val delDispositivo = origenDelDispositivo(uri)
-        origenLocalTexto = (uri.scheme ?: "?") + "://" + (uri.authority ?: "")
-        Thread {
-            var archivo: File? = null
-            var error: String? = null
-            try {
-                val dir = File(cacheDir, "local")
-                dir.mkdirs()
-                val limite = System.currentTimeMillis() - 12 * 3600000L
-                dir.listFiles()?.forEach { f ->
-                    if (f.lastModified() < limite && !AppLocal.enUso(f)) f.delete()
-                }
-                val destino = File(dir, System.currentTimeMillis().toString() + ".html")
-                val entrada = contentResolver.openInputStream(uri)
-                if (entrada == null) {
-                    error = "No se pudo leer el archivo"
-                } else {
-                    entrada.use { ins ->
-                        destino.outputStream().use { out ->
-                            val buf = ByteArray(16384)
-                            var total = 0L
-                            while (true) {
-                                val n = ins.read(buf)
-                                if (n < 0) break
-                                total += n
-                                if (total > MAX_ARCHIVO_LOCAL) {
-                                    error = "El archivo es demasiado grande (máximo 20 MB)"
-                                    break
-                                }
-                                out.write(buf, 0, n)
-                            }
-                        }
-                    }
-                    if (error == null) archivo = destino else destino.delete()
-                }
-            } catch (e: Exception) {
-                error = "No se pudo leer el archivo"
-            }
-            val a = archivo
-            val err = error
-            val conScripts = if (a != null) contieneScripts(a) else false
-            runOnUiThread {
-                if (a == null) toast(err ?: "No se pudo leer el archivo") else decidirScriptsLocal(a, nombre, conScripts, delDispositivo)
-            }
-        }.start()
-    }
-
-    /**
-     * ¿El archivo es del propio dispositivo (lo abrió el usuario desde un gestor de archivos) y no viene de correo, mensajería, la nube u otra
-     * app? Se da por bueno el almacenamiento interno o la tarjeta vía el proveedor de documentos del sistema. La carpeta Descargas cuenta
-     * como del dispositivo según el ajuste «Descargas cuenta como del dispositivo» (Menú › General). Cualquier otro proveedor cuenta como
-     * «de fuera». Es una heurística: Android no dice de dónde vino un archivo.
-     */
-    /** Origen del último .html abierto (esquema y proveedor), para explicar por qué se pregunta. */
-    private var origenLocalTexto = ""
-
-    private fun origenDelDispositivo(uri: Uri): Boolean {
-        val descargas = ajustes.htmlDescargasConfianza
-        fun enDescargas(ruta: String) = ruta.lowercase().replace('\\', '/').split('/', ':').any { it == "download" || it == "downloads" }
-        return try {
-            when (uri.scheme?.lowercase()) {
-                "file" -> descargas || !enDescargas(uri.path ?: "")
-                "content" -> {
-                    val aut = (uri.authority ?: "").lowercase()
-                    when {
-                        aut == "com.android.providers.downloads.documents" || aut == "downloads" -> descargas
-                        aut == "com.android.externalstorage.documents" ->
-                            descargas || !enDescargas(android.provider.DocumentsContract.getDocumentId(uri))
-                        aut == "media" || aut == "com.android.providers.media.documents" -> {
-                            // MediaStore: la carpeta sale de la ruta o de la ruta relativa, si el sistema la da
-                            var ruta = uri.toString()
-                            try {
-                                contentResolver.query(uri, arrayOf("relative_path", "_data"), null, null, null)?.use { c ->
-                                    if (c.moveToFirst()) for (k in 0 until c.columnCount) ruta += "/" + (c.getString(k) ?: "")
-                                }
-                            } catch (e: Exception) {
-                            }
-                            descargas || !enDescargas(ruta)
-                        }
-                        aut.startsWith(packageName) -> true
-                        // Gestores de archivos (Archivos de Google, Samsung, MiXplorer…): no dicen la carpeta, se decide por la ruta del enlace
-                        aut.contains("documentsui") || aut.contains("myfiles") || aut.contains("filemanager") ||
-                            aut.contains("nbu.files") || aut.contains("gestorarchivos") || aut.contains("archivos") || aut.contains("mixplorer") || aut.contains("explorer") ->
-                            descargas || !enDescargas(Uri.decode(uri.path ?: ""))
-                        else -> false
-                    }
-                }
-                else -> false
-            }
-        } catch (e: Exception) {
-            false
-        }
-    }
-
-    private fun decidirScriptsLocal(archivo: File, nombre: String, conScripts: Boolean, delDispositivo: Boolean) {
-        if (!conScripts) {
-            abrirLocal(archivo, nombre, false)
-            return
-        }
-        val modo = ajustes.htmlLocalModo
-        when {
-            modo == 1 -> {
-                abrirLocal(archivo, nombre, false)
-                return
-            }
-            modo == 2 -> {
-                abrirLocal(archivo, nombre, true)
-                return
-            }
-            modo == 3 && delDispositivo -> {
-                abrirLocalApp(archivo, nombre, AppLocal.espacioPorDefecto(nombre))
-                return
-            }
-        }
-        val opciones = arrayOf(
-            "Aplicación web: con almacenamiento y red, como en otro navegador",
-            "Con JavaScript, sin red ni almacenamiento",
-            "Sin JavaScript"
-        )
-        nuevoDialogo()
-            .setTitle(nombre + (if (modo == 3) " viene de fuera (" + origenLocalTexto + ") y contiene JavaScript" else " contiene JavaScript"))
-            .setItems(opciones) { _, i ->
-                when (i) {
-                    0 -> pedirEspacioApp(archivo, nombre)
-                    1 -> abrirLocal(archivo, nombre, true)
-                    else -> abrirLocal(archivo, nombre, false)
-                }
-            }
-            .setNegativeButton("Cancelar") { _, _ -> archivo.delete() }
-            .setOnCancelListener { archivo.delete() }
-            .show()
-    }
-
-    /** Confirmación de «Aplicación web»: avisa de lo que puede hacer el archivo y deja elegir el espacio de datos. */
-    private fun pedirEspacioApp(archivo: File, nombre: String) {
-        val campo = android.widget.EditText(this)
-        campo.setSingleLine(true)
-        campo.setText(AppLocal.espacioPorDefecto(nombre))
-        campo.setSelection(campo.text.length)
-        nuevoDialogo()
-            .setTitle("Abrir como aplicación web")
-            .setMessage(
-                "Este archivo podrá usar internet y guardar datos en Optimo, como una web. Ábrelo solo si confías en él.\n\n" +
-                    "Espacio de datos: los archivos con el mismo espacio comparten sus datos. Usa el mismo nombre para las versiones de una " +
-                    "misma aplicación y verán los mismos proyectos.\n\n" +
-                    "«Borrar cookies y datos de sitios» también borra estos datos."
-            )
-            .setView(campo)
-            .setPositiveButton("Abrir") { _, _ -> abrirLocalApp(archivo, nombre, campo.text.toString()) }
-            .setNegativeButton("Cancelar") { _, _ -> archivo.delete() }
-            .setOnCancelListener { archivo.delete() }
-            .show()
-    }
-
-    /**
-     * Abre el archivo como aplicación web (ver [AppLocal]): origen https propio por espacio, con IndexedDB/localStorage, red y descargas blob:.
-     * Sin historial, sin sesión y sin suspensión. Al guardar el marcador (☆) se recuerda el espacio.
-     */
-    private fun abrirLocalApp(archivo: File, nombre: String, espacio: String, urlMarcador: String = "") {
-        val q = crearPestana(false, null, true, false)
-        if (q == null) {
-            archivo.delete()
-            return
-        }
-        val esp = AppLocal.limpiarEspacio(espacio).ifEmpty { "aplicacion" }
-        q.archivoLocal = true
-        q.appWeb = true
-        q.appEspacio = esp
-        q.appNombre = AppLocal.nombreSeguro(nombre)
-        q.appHost = AppLocal.host(esp)
-        q.permitirJs = true
-        q.archivoRuta = archivo.absolutePath
-        q.urlLocal = urlMarcador
-        q.url = AppLocal.registrar(esp, q.appNombre, archivo)
-        q.titulo = nombre
-        activar(q)
-        q.web?.loadUrl(q.url)
-        // Se anota en Guardados › Aplicaciones y se guarda una copia para poder abrirla desde allí.
-        AppLocal.anotar(esp, q.appNombre, urlMarcador)
-        if (urlMarcador.isEmpty()) {
-            val copia = guardarLocalPermanente(q)
-            if (copia != null) AppLocal.actualizarCopia(esp, copia)
-        }
-    }
-
-    /** Quita una aplicación de Guardados › Aplicaciones y borra su copia, salvo que un marcador u otra aplicación la use. Sus datos no se tocan. */
-    private fun quitarAppRegistrada(espacio: String) {
-        val a = AppLocal.registradas().firstOrNull { it.espacio == espacio } ?: return
-        AppLocal.olvidar(espacio)
-        if (a.copia.isEmpty()) return
-        val nombre = Uri.parse(a.copia).lastPathSegment ?: ""
-        val usada = marcadores.todos().any { esMarcadorLocal(it.url) && Uri.parse(it.url).lastPathSegment == nombre } ||
-            AppLocal.registradas().any { it.copia.isNotEmpty() && Uri.parse(it.copia).lastPathSegment == nombre }
-        if (ID_LOCAL.matches(nombre) && !usada) File(dirLocales(), nombre).delete()
-        for (q in pestanas) {
-            if (q.urlLocal == a.copia) q.urlLocal = ""
-        }
-    }
-
     // ---------------------------------------------------------------- descargas (ControlDescargas.kt)
 
-    private val anfitrionControlDescargas = object : AnfitrionControlDescargas {
+    private val anfitrionControlDescargas = object : AnfitrionControlDescargas, ConAviso by comun, ConCopia by comun, ConMenu by comun {
         override fun httpPermitido(host: String): Boolean = httpPermitido.contains(host)
 
         override fun cookiesDe(url: String, privada: Boolean): String? {
@@ -4331,183 +4420,33 @@ class MainActivity : Activity() {
         }
 
         override fun paginaActual(): String = actual?.url ?: ""
+        override fun avisarConAccion(texto: String, boton: String, accion: () -> Unit) = avisoAccion.mostrar(texto, boton, 7000L, accion)
         override fun appActual(): Pestana? = actual
-        override fun avisar(texto: String) = toast(texto)
         override fun abrirEnPestana(url: String) {
             nuevaPestana(url)
         }
 
-        override fun copiar(texto: String) = this@MainActivity.copiar(texto)
-        override fun volverAlMenu() = abrirMenuLateral()
     }
 
     private val controlDescargas by lazy { ControlDescargas(this, paleta, ajustes, anfitrionControlDescargas) }
 
-    /** Abre la copia en una pestaña visor: sin red, sin almacenamiento y sin historial; los enlaces se abren en una pestaña normal. */
-    private fun abrirLocal(archivo: File, nombre: String, conJs: Boolean, urlMarcador: String = "") {
-        val q = crearPestana(false, null, true, false)
-        if (q == null) {
-            archivo.delete()
-            return
-        }
-        q.sinConexion = true
-        q.archivoLocal = true
-        q.permitirJs = conJs
-        q.archivoRuta = archivo.absolutePath
-        q.urlLocal = urlMarcador
-        q.url = "file:///" + nombre.replace('/', '_')
-        q.titulo = nombre
-        activar(q)
-        q.web?.loadUrl("file://" + archivo.absolutePath)
+    private val anfitrionControlLocales = object : AnfitrionControlLocales, ConAviso by comun {
+        override fun pestanas(): List<Pestana> = pestanas
+        override fun crearPestanaLocal(): Pestana? = crearPestana(false, null, true, false)
+        override fun activar(p: Pestana) = this@MainActivity.activar(p)
+        override fun refrescarAvisoApps() = avisoPwa.refrescar()
+        override fun nuevoDialogo(): DialogoHoja = this@MainActivity.nuevoDialogo()
+        override fun opciones(titulo: String?, items: List<Pair<String, () -> Unit>>) = this@MainActivity.opciones(titulo, items)
     }
 
-    // ---------------------------------------------------------------- marcadores de archivos .html del dispositivo
-
-    private val PREFIJO_LOCAL = "optimo://local/"
-    private val ID_LOCAL = Regex("[0-9a-f]{8,32}\\.html")
-    private val MAX_LOCALES_TOTAL = 200L * 1024 * 1024
-
-    private fun esMarcadorLocal(url: String): Boolean = url.startsWith(PREFIJO_LOCAL)
-
-    private fun dirLocales(): File = File(filesDir, "locales")
-
-    /**
-     * Dirección del marcador de la pestaña. En un archivo local es optimo://local/<id>.html (con #js si se permitió su JavaScript).
-     * [crear]: hace la copia permanente del archivo si todavía no existe (el archivo de la caché se borra a las 12 horas).
-     */
-    private fun urlMarcador(p: Pestana, crear: Boolean): String {
-        if (!p.archivoLocal) return p.url
-        if (p.urlLocal.isNotEmpty()) return p.urlLocal
-        return if (crear) (guardarLocalPermanente(p) ?: "") else ""
+    private val anfitrionControlCopia = object : AnfitrionControlCopia, ConAviso by comun, ConAnuncios by comun {
+        override fun opciones(titulo: String?, items: List<Pair<String, () -> Unit>>) = this@MainActivity.opciones(titulo, items)
+        override fun nuevoDialogo(): DialogoHoja = this@MainActivity.nuevoDialogo()
     }
 
-    private fun guardarLocalPermanente(p: Pestana): String? {
-        val origen = File(p.archivoRuta)
-        if (!origen.exists()) {
-            toast("El archivo ya no está disponible: ábrelo de nuevo desde el gestor de archivos")
-            return null
-        }
-        val dir = dirLocales()
-        dir.mkdirs()
-        var total = 0L
-        dir.listFiles()?.forEach { f -> total += f.length() }
-        if (total + origen.length() > MAX_LOCALES_TOTAL) {
-            toast("Ya hay 200 MB de archivos guardados en marcadores: borra alguno")
-            return null
-        }
-        val sufijo = if (p.appWeb) "#app=" + p.appEspacio else if (p.permitirJs) "#js" else ""
-        // Si ya hay una copia idéntica (mismo contenido) se reutiliza en vez de guardar otra.
-        val igual = buscarLocalIdentico(origen)
-        if (igual != null) {
-            val url = PREFIJO_LOCAL + igual + sufijo
-            p.urlLocal = url
-            return url
-        }
-        val id = java.lang.Long.toHexString(System.currentTimeMillis()) + java.lang.Integer.toHexString(java.util.Random().nextInt(0xFFFF) + 0x1000)
-        val destino = File(dir, id + ".html")
-        return try {
-            origen.copyTo(destino, false)
-            val url = PREFIJO_LOCAL + id + ".html" + sufijo
-            p.urlLocal = url
-            url
-        } catch (e: Exception) {
-            destino.delete()
-            toast("No se pudo guardar el archivo")
-            null
-        }
-    }
+    private val controlCopia by lazy { ControlCopia(this, ajustes, marcadores, anfitrionControlCopia) }
 
-    private fun huellaArchivo(f: File): String? = try {
-        val md = java.security.MessageDigest.getInstance("SHA-256")
-        f.inputStream().use { ins ->
-            val buf = ByteArray(64 * 1024)
-            while (true) {
-                val n = ins.read(buf)
-                if (n < 0) break
-                md.update(buf, 0, n)
-            }
-        }
-        md.digest().joinToString("") { "%02x".format(it) }
-    } catch (e: Exception) {
-        null
-    }
-
-    /** Nombre («<id>.html») de una copia permanente con el mismo contenido que [origen], o null. Solo se calcula la huella si coincide el tamaño. */
-    private fun buscarLocalIdentico(origen: File): String? {
-        val candidatos = dirLocales().listFiles()?.filter { it.isFile && ID_LOCAL.matches(it.name) && it.length() == origen.length() }
-        if (candidatos.isNullOrEmpty()) return null
-        val h = huellaArchivo(origen) ?: return null
-        for (f in candidatos) {
-            if (huellaArchivo(f) == h) return f.name
-        }
-        return null
-    }
-
-    /** Quita el marcador y, si era de un archivo local, borra su copia permanente (salvo que otro marcador la comparta). */
-    private fun quitarMarcadorUrl(url: String) {
-        marcadores.quitar(url)
-        if (esMarcadorLocal(url)) {
-            val nombre = Uri.parse(url).lastPathSegment ?: ""
-            val compartida = marcadores.todos().any { it.url != url && esMarcadorLocal(it.url) && Uri.parse(it.url).lastPathSegment == nombre } ||
-                AppLocal.registradas().any { it.copia.isNotEmpty() && Uri.parse(it.copia).lastPathSegment == nombre }
-            if (ID_LOCAL.matches(nombre) && !compartida) File(dirLocales(), nombre).delete()
-            for (q in pestanas) {
-                if (q.urlLocal == url) q.urlLocal = ""
-            }
-        }
-    }
-
-    /** Abre un marcador de archivo local: copia la permanente a la caché y la muestra en el visor sin red. */
-    private fun abrirMarcadorLocal(url: String) {
-        val u = Uri.parse(url)
-        val nombre = u.lastPathSegment ?: ""
-        if (!ID_LOCAL.matches(nombre)) {
-            toast("Marcador no válido")
-            return
-        }
-        val permanente = File(dirLocales(), nombre)
-        if (!permanente.exists()) {
-            toast("El archivo de este marcador ya no está en este dispositivo")
-            return
-        }
-        val titulo = marcadores.buscar(url)?.titulo ?: nombre
-        val conJs = u.fragment == "js"
-        val espacioApp = u.fragment?.takeIf { it.startsWith("app=") }?.substring(4)
-        Thread {
-            var copia: File? = null
-            try {
-                val dir = File(cacheDir, "local")
-                dir.mkdirs()
-                val destino = File(dir, System.currentTimeMillis().toString() + ".html")
-                permanente.copyTo(destino, true)
-                copia = destino
-            } catch (e: Exception) {
-                copia = null
-            }
-            val c = copia
-            runOnUiThread {
-                if (c == null) toast("No se pudo abrir el archivo")
-                else if (espacioApp != null) abrirLocalApp(c, titulo.ifBlank { nombre }, espacioApp, url)
-                else abrirLocal(c, titulo.ifBlank { nombre }, conJs, url)
-            }
-        }.start()
-    }
-
-    /** Al arrancar: borra las copias permanentes sin marcador (de más de un día, por si se estaba guardando alguna). */
-    private fun limpiarLocalesHuerfanos() {
-        val archivos = dirLocales().listFiles() ?: return
-        val usados = HashSet<String>()
-        for (e in marcadores.todos()) {
-            if (esMarcadorLocal(e.url)) usados.add(Uri.parse(e.url).lastPathSegment ?: "")
-        }
-        for (app in AppLocal.registradas()) {
-            if (app.copia.isNotEmpty()) usados.add(Uri.parse(app.copia).lastPathSegment ?: "")
-        }
-        val limite = System.currentTimeMillis() - 24 * 3600000L
-        for (f in archivos) {
-            if (!usados.contains(f.name) && f.lastModified() < limite) f.delete()
-        }
-    }
+    private val controlLocales by lazy { ControlLocales(this, paleta, ajustes, marcadores, anfitrionControlLocales) }
 
     private fun abrirDesdeFuera(texto: String) {
         val r = Omnibox.resolver(texto, Omnibox.motor(ajustes.motor))
