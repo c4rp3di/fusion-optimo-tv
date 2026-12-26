@@ -9,7 +9,7 @@ class Colores(
     val tenue: String
 )
 
-/** Paginas internas (inicio y error) generadas como HTML estatico, sin JavaScript. */
+/** Paginas internas (inicio y error) generadas como HTML. Solo el selector de buscador del inicio usa JavaScript. */
 object Paginas {
 
     fun esc(s: String): String =
@@ -116,6 +116,51 @@ object Paginas {
     fun coloresPersonalizados(fondo: String, texto: String, acento: String, superficie: String): Colores =
         Colores(fondo, texto, superficie, acento, mezclar(texto, fondo, 0.4))
 
+    /**
+     * Caja de búsqueda con flecha para elegir otro buscador solo para esa búsqueda: no cambia el predeterminado.
+     * La flecha nace oculta y la muestra el script, así que sin JavaScript queda la caja de siempre.
+     */
+    private fun formularioBusqueda(c: Colores, motor: Motor): String {
+        val sb = StringBuilder()
+        sb.append("<style>form{position:relative}#f{display:none;position:absolute;right:4px;top:50%;transform:translateY(-50%);")
+        sb.append("width:44px;height:44px;border:0;border-radius:22px;background:transparent;color:").append(c.acento)
+        sb.append(";font-size:22px}#m{position:absolute;right:0;top:100%;margin-top:6px;width:230px;max-width:100%;z-index:5;")
+        sb.append("overflow:hidden;border-radius:18px;border:1px solid ").append(c.tenue).append(";background:").append(c.superficie)
+        sb.append("}#m[hidden]{display:none}#m button{display:block;width:100%;height:46px;padding:0 18px;border:0;")
+        sb.append("background:transparent;color:").append(c.texto).append(";font-size:16px;text-align:left}")
+        sb.append("#m button[aria-checked=true]{color:").append(c.acento).append(";font-weight:bold}")
+        sb.append("#m button[aria-checked=true]::after{content:'✓';float:right}</style>")
+        sb.append("<form action=\"").append(esc(motor.accion())).append("\" method=\"get\">")
+        sb.append("<input id=\"q\" type=\"search\" name=\"").append(esc(motor.parametro()))
+        sb.append("\" placeholder=\"Buscar con ").append(esc(motor.nombre)).append("\" autocomplete=\"off\">")
+        sb.append("<button type=\"button\" id=\"f\" aria-label=\"Elegir buscador\" aria-expanded=\"false\">▾</button>")
+        sb.append("<div id=\"m\" hidden>")
+        for (m in Omnibox.MOTORES) {
+            sb.append("<button type=\"button\" role=\"menuitemradio\" aria-checked=\"").append(m.id == motor.id)
+            sb.append("\" data-a=\"").append(esc(m.accion())).append("\" data-p=\"").append(esc(m.parametro()))
+            sb.append("\" data-n=\"").append(esc(m.nombre)).append("\">").append(esc(m.nombre)).append("</button>")
+        }
+        sb.append("</div></form><script>").append(JS_SELECTOR).append("</script>")
+        return sb.toString()
+    }
+
+    private const val JS_SELECTOR = """
+(function(){
+var q=document.getElementById('q'),f=document.getElementById('f'),m=document.getElementById('m'),fm=q.form;
+var o=m.querySelectorAll('button'),def=m.querySelector('[aria-checked=true]');
+function abrir(si){m.hidden=!si;f.setAttribute('aria-expanded',si);f.textContent=si?'▴':'▾';}
+function elegir(b){
+for(var i=0;i<o.length;i++)o[i].setAttribute('aria-checked',o[i]===b);
+fm.action=b.getAttribute('data-a');q.name=b.getAttribute('data-p');
+q.placeholder='Buscar con '+b.getAttribute('data-n');}
+f.style.display='block';q.style.paddingRight='54px';
+f.onclick=function(){abrir(m.hidden);};
+for(var i=0;i<o.length;i++)o[i].onclick=function(){elegir(this);abrir(false);q.focus();};
+document.addEventListener('click',function(e){if(e.target!==f&&!m.contains(e.target))abrir(false);});
+window.addEventListener('pageshow',function(){if(def)elegir(def);abrir(false);});
+})();
+"""
+
     /** Pagina de nueva pestaña: buscador y accesos directos (marcadores, propios o predeterminados), todo opcional. */
     fun inicio(c: Colores, motor: Motor, atajos: List<Pair<String, String>>, cfg: ConfigInicio): String {
         val sb = StringBuilder()
@@ -124,12 +169,7 @@ object Paginas {
         if (cfg.titulo.isNotBlank()) sb.append("<h1>").append(esc(cfg.titulo)).append("</h1>")
         else sb.append("<div style=\"height:40px\"></div>")
         if (cfg.subtitulo.isNotBlank()) sb.append("<p>").append(esc(cfg.subtitulo)).append("</p>")
-        if (cfg.buscador) {
-            sb.append("<form action=\"").append(esc(motor.accion())).append("\" method=\"get\">")
-            sb.append("<input type=\"search\" name=\"").append(esc(motor.parametro()))
-            sb.append("\" placeholder=\"Buscar con ").append(esc(motor.nombre))
-            sb.append("\" autocomplete=\"off\"></form>")
-        }
+        if (cfg.buscador) sb.append(formularioBusqueda(c, motor))
         if (cfg.apps.isNotEmpty() && cfg.appsAparte) {
             sb.append("<p style=\"margin:22px 0 0;font-size:12px;letter-spacing:.08em;opacity:.7\">APLICACIONES</p><div class=\"g\">")
             for (a in cfg.apps) sb.append(fichaApp(a))
