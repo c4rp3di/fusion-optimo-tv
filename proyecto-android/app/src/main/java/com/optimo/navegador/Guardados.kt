@@ -5,12 +5,9 @@ import android.graphics.Color
 import android.widget.LinearLayout
 
 /** Lo que Guardados necesita de MainActivity. */
-interface AnfitrionGuardados {
+interface AnfitrionGuardados : ConAviso, ConCopia, ConMenu, ConCompartir {
     fun abrir(url: String)
     fun abrirNueva(url: String)
-    fun copiar(texto: String)
-    fun compartir(url: String)
-    fun avisar(texto: String)
     fun quitarMarcador(url: String)
     fun esLocal(url: String): Boolean
     fun descripcionLocal(url: String): String
@@ -25,7 +22,6 @@ interface AnfitrionGuardados {
     fun borrarHistorialDe(sitio: String)
     fun cerradas(): Int
     fun reabrir()
-    fun volverAlMenu()
 
     /** Aplicaciones web locales (Guardados › Aplicaciones): borrar sus datos, quitarlas de la lista y conservar sus datos en los borrados globales. */
     fun borrarDatosApp(espacio: String)
