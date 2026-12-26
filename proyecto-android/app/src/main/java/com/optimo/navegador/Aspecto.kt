@@ -17,7 +17,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /** Lo que el panel de Aspecto necesita de MainActivity. */
-interface AnfitrionAspecto {
+interface AnfitrionAspecto : ConAviso, ConMenu {
     fun pestana(): Pestana?
     fun ocultarElemento()
     fun quitarCapa()
@@ -34,8 +34,6 @@ interface AnfitrionAspecto {
     fun accesosActuales(): List<Pair<String, String>>
     fun coloresInicio(): Colores
     fun normalizarUrl(texto: String): String?
-    fun avisar(texto: String)
-    fun volverAlMenu()
 }
 
 /**
@@ -167,9 +165,10 @@ class PanelAspecto(
         const val ACCESOS_INICIO = "accesos_inicio"
         const val ACCESOS_MENU = "accesos_menu"
         const val GESTOS = "gestos"
+        const val CANDADO = "candado"
         const val ANADIR = "anadir_boton"
         const val MOVER = "mover_boton"
-        private val NOMBRES_OSCURO = listOf("auto", "siempre", "nunca")
+        private val NOMBRES_OSCURO = listOf("auto", "siempre", "nunca", "claro")
         private val NOMBRES_APPS_INICIO = listOf("aparte, en su sección", "junto a los accesos", "no mostrarlas")
         private val NOMBRES_ORIGEN = listOf("marcadores recientes", "lista propia", "predeterminados")
     }
@@ -206,7 +205,7 @@ class PanelAspecto(
 
     private fun atras() {
         when (pagina) {
-            BARRA, INICIO, ACCESOS_MENU, GESTOS -> ir(RAIZ)
+            BARRA, INICIO, ACCESOS_MENU, GESTOS, CANDADO -> ir(RAIZ)
             ANADIR, MOVER -> ir(BARRA)
             TEMAS, COLORES, ACCESOS_INICIO -> ir(INICIO)
             else -> {
@@ -234,6 +233,7 @@ class PanelAspecto(
             ACCESOS_INICIO -> pintarAccesosInicio()
             ACCESOS_MENU -> pintarAccesosMenu()
             GESTOS -> pintarGestos()
+            CANDADO -> pintarCandado()
             ANADIR -> pintarAnadir()
             MOVER -> pintarMover()
             else -> pintarRaiz()
@@ -271,9 +271,9 @@ class PanelAspecto(
                         g.quitarCapa()
                     }),
                     Triple("🌙", "Oscuro: " + NOMBRES_OSCURO[oscuro], {
-                        ajustes.fijarModoOscuroEn(host, (oscuro + 1) % 3)
+                        ajustes.fijarModoOscuroEn(host, (oscuro + 1) % NOMBRES_OSCURO.size)
                         g.aplicarOscurecer()
-                        g.avisar("Modo oscuro en " + host + ": " + NOMBRES_OSCURO[(oscuro + 1) % 3] + ". Se aplica al recargar")
+                        g.avisar("Modo oscuro en " + host + ": " + NOMBRES_OSCURO[(oscuro + 1) % NOMBRES_OSCURO.size] + ". Se aplica al recargar")
                         repintar()
                     }),
                     Triple("🙈", "Ocultos ($ocultos)", {
@@ -341,11 +341,13 @@ class PanelAspecto(
 
         // ---- visibilidad
         hoja.seccion("Visibilidad")
-        hoja.interruptor("Oscurecer páginas web", "Modo oscuro para las páginas que no lo tienen", ajustes.oscurecerPaginas) { v ->
-            ajustes.oscurecerPaginas = v
+        hoja.rotulo("Páginas web")
+        hoja.segmentos(listOf("Normal", "Oscurecer", "Claro"), ajustes.modoPaginas) { i ->
+            ajustes.modoPaginas = i
             g.aplicarOscurecer()
             repintar()
         }
+        hoja.nota("«Oscurecer» da modo oscuro a las webs que no lo tienen. «Claro» (experimental) pide a todas las webs su versión clara aunque el sistema esté en oscuro; cada sitio puede cambiarlo en Personalizar este sitio. Al cambiar a o desde «Claro», las pestañas abiertas ofrecen recargarse.")
         hoja.interruptor("Alto contraste", "Más diferencia entre texto y fondo", ajustes.altoContraste) { v ->
             ajustes.altoContraste = v
             g.aplicarVisibilidad()
@@ -372,6 +374,61 @@ class PanelAspecto(
             Gestos.cuantosActivos().toString() + "/" + Gestos.TODOS.size
         ) { ir(GESTOS) }
         hoja.fila("Pantalla de inicio", "Colores, accesos, buscador y título") { ir(INICIO) }
+        hoja.fila(
+            "Candado", "Qué datos y opciones salen al pulsar el candado: conexión, red, anonimato…",
+            OpcionesCandado.ids(ajustes).size.toString()
+        ) { ir(CANDADO) }
+        hoja.seccion("Toque automático")
+        hoja.interruptor("Mostrar aviso al tocar", "Un mensaje breve cada vez que Optimo toca un elemento por una regla de sitio", ajustes.toqueAviso) { v -> ajustes.toqueAviso = v }
+        hoja.rotulo("Cómo se entera de que apareció")
+        hoja.segmentos(listOf("Aviso de la página", "Consulta", "Ambos"), ajustes.toqueMetodo) { i ->
+            ajustes.toqueMetodo = i
+            repintar()
+        }
+        hoja.nota(
+            when (ajustes.toqueMetodo) {
+                ToqueAuto.METODO_AVISO -> "La propia página avisa a Optimo en cuanto cambia algo y el toque sale casi al instante, sin consultas periódicas. Solo en los sitios con reglas de toque. Si un sitio no se entera, prueba «Ambos»."
+                ToqueAuto.METODO_CONSULTA -> "Optimo pregunta a la página cada cierto tiempo (ajústalo abajo). Sirve aunque la página no avise de sus cambios, pero gasta más y tarda más."
+                else -> "Aviso inmediato de la página y, además, una consulta lenta (1 s) por si algo aparece sin que la página lo note, como una capa que deja de tapar el elemento. Recomendado."
+            }
+        )
+        if (ajustes.toqueMetodo == ToqueAuto.METODO_CONSULTA) {
+            val cabT = LinearLayout(act)
+            cabT.orientation = LinearLayout.HORIZONTAL
+            cabT.setPadding(dpi(4), dpi(10), dpi(4), 0)
+            val etiquetaT = TextView(act)
+            etiquetaT.text = "Cada cuánto busca el elemento"
+            etiquetaT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            etiquetaT.setTextColor(paleta.texto)
+            cabT.addView(etiquetaT, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            val numeroT = TextView(act)
+            numeroT.text = ajustes.toquePeriodoMs.toString() + " ms"
+            numeroT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            numeroT.setTextColor(paleta.acento)
+            numeroT.typeface = android.graphics.Typeface.DEFAULT_BOLD
+            cabT.addView(numeroT)
+            hoja.agregar(cabT)
+            hoja.deslizador(Ajustes.TOQUE_MIN_MS, Ajustes.TOQUE_MAX_MS, 50, ajustes.toquePeriodoMs, { v -> numeroT.text = v.toString() + " ms" }, { v -> ajustes.toquePeriodoMs = v })
+            hoja.nota("Menos milisegundos = el aviso se cierra antes, pero gasta algo más de batería en los sitios con reglas de toque. Sin reglas, no hace nada. Por defecto 250 ms.")
+        }
+        hoja.seccion("Mantener activa")
+        val cabM = LinearLayout(act)
+        cabM.orientation = LinearLayout.HORIZONTAL
+        cabM.setPadding(dpi(4), dpi(10), dpi(4), 0)
+        val etiquetaM = TextView(act)
+        etiquetaM.text = "Cuánto tiempo, tras salir de Optimo"
+        etiquetaM.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        etiquetaM.setTextColor(paleta.texto)
+        cabM.addView(etiquetaM, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val numeroM = TextView(act)
+        numeroM.text = Ajustes.textoMantener(Ajustes.MANTENER_MIN[ajustes.mantenerIdx])
+        numeroM.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        numeroM.setTextColor(paleta.acento)
+        numeroM.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        cabM.addView(numeroM)
+        hoja.agregar(cabM)
+        hoja.deslizador(0, Ajustes.MANTENER_MIN.size - 1, 1, ajustes.mantenerIdx, { v -> numeroM.text = Ajustes.textoMantener(Ajustes.MANTENER_MIN[v]) }, { v -> ajustes.mantenerIdx = v })
+        hoja.nota("Las pestañas de los sitios con «Mantener activa» se paran solas pasado este tiempo desde que sales de Optimo o bloqueas la pantalla (de 5 min a 12 h, o sin límite). Se cuenta desde cada salida. Por defecto 2 h. Sin límite, solo se paran con el botón «Parar» o al volver a Optimo.")
     }
 
     private fun dpi(v: Int): Int = (v * act.resources.displayMetrics.density + 0.5f).toInt()
@@ -421,6 +478,58 @@ class PanelAspecto(
         }
         hoja.boton("Restablecer los accesos", true) {
             ajustes.accesosMenu = ""
+            repintar()
+        }
+    }
+
+    // ---------------------------------------------------------------- candado
+
+    private fun pintarCandado() {
+        titulo("Candado")
+        hoja.nota(
+            "Elige qué sale al pulsar el candado de la barra: arriba, los datos; debajo, las opciones. Cada grupo se ordena por separado. " +
+                "Algunos elementos solo salen cuando la página lo permite (por ejemplo, el certificado solo en páginas HTTPS)."
+        )
+        val sel = ArrayList(OpcionesCandado.ids(ajustes))
+        for (info in listOf(true, false)) {
+            hoja.seccion(if (info) "Datos que se muestran arriba" else "Opciones")
+            val grupo = OpcionesCandado.CATALOGO.filter { it.info == info }.map { it.id }
+            val activos = sel.filter { grupo.contains(it) }
+            for (id in activos + grupo.filter { !sel.contains(it) }) {
+                val d = OpcionesCandado.CATALOGO.first { it.id == id }
+                val activo = sel.contains(id)
+                val pos = activos.indexOf(id)
+                hoja.filaOrden(
+                    d.icono + "  " + d.nombre, activo,
+                    activo && pos > 0, activo && pos < activos.size - 1,
+                    {
+                        val otro = activos[pos - 1]
+                        val a = sel.indexOf(id)
+                        val b = sel.indexOf(otro)
+                        sel[a] = otro
+                        sel[b] = id
+                        OpcionesCandado.guardar(ajustes, sel)
+                        repintar()
+                    },
+                    {
+                        val otro = activos[pos + 1]
+                        val a = sel.indexOf(id)
+                        val b = sel.indexOf(otro)
+                        sel[a] = otro
+                        sel[b] = id
+                        OpcionesCandado.guardar(ajustes, sel)
+                        repintar()
+                    },
+                    { v ->
+                        if (v) sel.add(id) else sel.remove(id)
+                        OpcionesCandado.guardar(ajustes, sel)
+                        repintar()
+                    }
+                )
+            }
+        }
+        hoja.boton("Restablecer el candado", true) {
+            ajustes.candadoOpciones = ""
             repintar()
         }
     }
@@ -845,7 +954,7 @@ class PanelAspecto(
                 if (url == null) {
                     g.avisar("Dirección no válida")
                 } else {
-                    Dialogos.texto(act, paleta, privada, "Nombre", Omnibox.hostDe(url).removePrefix("www.")) { nombre ->
+                    Dialogos.textoPropuesto(act, paleta, privada, "Nombre", Omnibox.hostDe(url).removePrefix("www.")) { nombre ->
                         ajustes.guardarAccesosPropios(ajustes.accesosPropios() + Pair(nombre, url))
                         g.refrescarInicio()
                         repintar()
