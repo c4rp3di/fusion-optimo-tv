@@ -30,6 +30,13 @@ class DialogoHoja(private val act: Activity, private val paleta: Paleta, private
     private var hoja: Hoja? = null
     private var textoMensaje: android.widget.TextView? = null
     private var porBoton = false
+    private var sinFoco = false
+
+    /** Sin teclado ni foco en el campo al abrir (valor propuesto que casi siempre se acepta). */
+    fun sinFocoInicial(): DialogoHoja {
+        sinFoco = true
+        return this
+    }
 
     private val interfaz = object : DialogInterface {
         override fun cancel() {
@@ -112,6 +119,7 @@ class DialogoHoja(private val act: Activity, private val paleta: Paleta, private
         val lateral = items != null || multi != null
         val h = Hoja(act, paleta, privada, lateral)
         hoja = h
+        if (sinFoco) h.sinFocoInicial()
         h.fijarCancelable(cancelable)
         val t = titulo
         if (t != null && t.isNotEmpty()) {
