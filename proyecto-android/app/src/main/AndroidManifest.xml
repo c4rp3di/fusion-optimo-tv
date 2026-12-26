@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Control de OptimoTor (permiso de firma que define esa app: solo se concede si las dos van firmadas con la misma clave). -->
+    <uses-permission android:name="com.optimo.tor.permission.CONTROL" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -9,6 +11,9 @@
     <!-- Reproducción en segundo plano: servicio de medios, controles en la notificación y CPU/Wi-Fi despiertos. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- «Mantener activa»: servicio de uso especial que mantiene vivas las pestañas de los sitios que lo piden (notificación con botón Parar). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
@@ -21,17 +26,21 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
 
-    <!-- Visibilidad de paquetes (Android 11+): saber si Optimo Play esta instalada. -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <!-- Visibilidad de paquetes (Android 11+): saber si Optimo Play esta instalada. -->
     <queries>
-        <package android:name="com.google.android.webview" />
         <!-- Síntesis de voz (modo lectura en voz alta): sin esto Android 11+ no deja ver los motores instalados. -->
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
         </intent>
         <package android:name="com.optimo.play" />
+        <package android:name="com.google.android.webview" />
+        <!-- Orbot: saber si está instalado, abrirlo y arrancarlo desde «Proxy o Tor». -->
+        <package android:name="org.torproject.android" />
+        <!-- OptimoTor: Tor hecho para Optimo; Optimo la conecta y desconecta sola. -->
+        <package android:name="com.optimo.tor" />
         <!-- Gestor de archivos propio: «Descargas» lo abre en la carpeta de descargas. -->
         <package android:name="com.carpe.gestorarchivos" />
         <!-- «Abrir con otra app»: apps que reproducen vídeo/audio/listas/torrents o abren magnets, y navegadores (para no listarlos). -->
@@ -87,6 +96,15 @@
         android:theme="@style/Theme.Optimo"
         android:allowBackup="false"
         android:usesCleartextTraffic="true"> <!-- http solo tras confirmacion (ver MainActivity.cargarUrl); la red local y los sitios que no ofrecen https lo necesitan -->
+
+        <activity
+            android:name=".VentanaPrivadaTV"
+            android:process=":privada"
+            android:taskAffinity=".privada"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode"
+            android:windowSoftInputMode="adjustResize" />
 
         <activity
             android:name=".MainActivity"
@@ -145,19 +163,42 @@
             android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|keyboard|navigation|density|layoutDirection|fontScale" />
 
-        <activity
-            android:name=".VentanaPrivadaTV"
-            android:process=":privada"
-            android:taskAffinity=".privada"
-            android:excludeFromRecents="true"
+        <!-- Apaga OptimoTor si Optimo se cierra desde «apps recientes». Sin notificación ni trabajo propio. -->
+        <service
+            android:name=".VigilanteTor"
             android:exported="false"
-            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation|uiMode"
-            android:windowSoftInputMode="adjustResize" />
+            android:stopWithTask="false" />
 
         <service
             android:name=".ServicioSegundoPlano"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+
+        <service
+            android:name=".ServicioPestanasActivas"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Mantener activas las pestañas de los sitios que el usuario elige (por ejemplo, un cuaderno en ejecución) con la pantalla bloqueada" />
+        </service>
+
+        <service
+            android:name=".ServicioDescargaFlujo"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".ServicioDescargas"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <activity
+            android:name=".AbrirDescargaActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
     </application>
 
 </manifest>
