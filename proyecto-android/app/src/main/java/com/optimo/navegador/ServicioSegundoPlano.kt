@@ -419,7 +419,7 @@ class ServicioSegundoPlano : Service() {
         var cx: HttpURLConnection? = null
         for (salto in 0..4) {
             if (!RedSegura.permitido(RedSegura.hostDe(destino), hostPagina)) return null
-            val x = URL(destino).openConnection() as HttpURLConnection
+            val x = ClienteSeguro.abrir(destino, hostPagina)
             x.connectTimeout = 6000
             x.readTimeout = 8000
             x.instanceFollowRedirects = false
