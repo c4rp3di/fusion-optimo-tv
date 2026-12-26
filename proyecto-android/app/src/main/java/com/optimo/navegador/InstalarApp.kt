@@ -228,6 +228,7 @@ object InstalarApp {
         local: PaqueteLocal? = null
     ) {
         val h = Hoja(act, paleta, false)
+        h.sinFocoInicial() // el nombre propuesto casi siempre se acepta: sin teclado hasta que toques el campo
         var instalada = false
         h.alCerrar { if (!instalada && local != null) PaquetesLocales.descartar(local) }
         val conManifiesto = info != null && info.tieneManifiesto
