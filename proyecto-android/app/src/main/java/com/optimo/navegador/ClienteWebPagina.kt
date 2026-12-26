@@ -14,7 +14,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 
 /** Lo que el cliente web de las páginas necesita de MainActivity (navegación, bloqueo, descargas de medios, certificados, historial). */
-interface AnfitrionWeb {
+interface AnfitrionWeb : ConAviso {
     fun paleta(): Paleta
     fun uaEscritorio(): String
     fun controlMedios(): ControlMedios
@@ -53,8 +53,8 @@ interface AnfitrionWeb {
     fun devAlCargada(p: Pestana)
     fun agregarHistorial(titulo: String, url: String)
 
-    /** Aviso breve al usuario. */
-    fun avisar(texto: String)
+    /** Se tocó un enlace a un archivo .user.js: en vez de abrirlo como texto, se ofrece instalarlo. */
+    fun ofrecerUserscript(p: Pestana, url: String) {}
 }
 
 /**
@@ -97,6 +97,11 @@ class ClienteWebPagina(private val p: Pestana, private val ajustes: Ajustes, pri
                     return true
                 }
             }
+            // Enlace tocado a un userscript (.user.js): se ofrece instalarlo tras revisarlo.
+            if (request.isForMainFrame && request.hasGesture() && !p.appWeb && (uri.path ?: "").lowercase().endsWith(".user.js")) {
+                g.ofrecerUserscript(p, uri.toString())
+                return true
+            }
             // Enlace tocado a un vídeo/audio/torrent: según Ajustes se abre aquí, se pregunta o va a otra app.
             if (request.isForMainFrame && request.hasGesture() && ajustes.modoMedio != 1) {
                 val u = uri.toString()
@@ -109,6 +114,24 @@ class ClienteWebPagina(private val p: Pestana, private val ajustes: Ajustes, pri
                     return true
                 }
             }
+            // Con proxy, una pestaña privada no se garantiza que lo use (perfil aislado): no se sigue navegando en ella.
+            if (request.isForMainFrame && p.privada && Anonimato.configurado && !ajustes.anonPrivadasProxy) {
+                g.avisar("Con proxy activo las pestañas privadas no navegan (no se garantiza que usen el proxy)")
+                return true
+            }
+            // Direcciones .onion: solo con Tor activo; sin él no se resuelve el nombre en ningún sitio (ni siquiera en el DNS local).
+            if (request.isForMainFrame && Anonimato.esOnion(uri.host ?: "") && !Anonimato.tor) {
+                g.avisar("Las direcciones .onion necesitan Tor: activa «Proxy o Tor» (Tor con SOCKS) en el escudo")
+                return true
+            }
+            // Enlaces limpios (1.90.0): sin utm_*, fbclid, gclid… La dirección ya limpia no vuelve a cambiar, así que no hay bucle.
+            if (request.isForMainFrame && ajustes.anonLimpiarUrl && !p.appWeb && !p.sinConexion) {
+                val limpia = Anonimato.limpiarUrl(uri.toString())
+                if (limpia != null) {
+                    view.post { g.cargarUrl(p, view, limpia, true) }
+                    return true
+                }
+            }
             if (request.isForMainFrame) {
                 if (p.esEmergente && !p.libre) {
                     if (g.vigilarEmergente(p, uri)) return true
@@ -117,6 +140,16 @@ class ClienteWebPagina(private val p: Pestana, private val ajustes: Ajustes, pri
                 }
             }
             val host = (uri.host ?: "").lowercase()
+            // YouTube tocado o buscado desde otra página: lo carga cargarUrl, que estrena WebView (ver cargarEnWebLimpia).
+            if (request.isForMainFrame && request.hasGesture() && request.method == "GET" && !p.esEmergente && !p.appWeb &&
+                (host == "youtube.com" || host.endsWith(".youtube.com") || host == "youtu.be")
+            ) {
+                val anterior = Omnibox.hostDe(view.url ?: "").lowercase()
+                if (!(anterior == "youtube.com" || anterior.endsWith(".youtube.com"))) {
+                    view.post { g.cargarUrl(p, view, uri.toString(), true) }
+                    return true
+                }
+            }
             if (request.isForMainFrame) g.prepararNavegacion(p, view, host)
             if (esquema == "http" && request.isForMainFrame &&
                 !g.httpPermitido().contains(host) && !Omnibox.esLocal(host)
@@ -169,6 +202,17 @@ class ClienteWebPagina(private val p: Pestana, private val ajustes: Ajustes, pri
                 if (previo == null || !ReproductorExterno.esManifiesto(previo) || ReproductorExterno.esManifiesto(u)) {
                     p.medioDetectado = u
                 }
+            }
+        }
+        // Reglas «Bloquear URL» del usuario: valen aunque el bloqueo de anuncios esté desactivado (no con «Ver sin protección»).
+        if (request != null && !request.isForMainFrame && ReglasUsuario.listaUrls().isNotEmpty() && !g.bloqueoPausadoEn(p.url)) {
+            val paginaHost = g.hostDePagina(p.url)
+            if (ReglasUsuario.urlBloqueada(paginaHost, request.url.toString())) {
+                p.bloqueados.incrementAndGet()
+                p.dev.bloqueo(request.url.toString(), request.method ?: "GET")
+                if (!p.privada) EstadisticasBloqueo.registrar(EstadisticasBloqueo.ANUNCIO, ReglasUsuario.clave(paginaHost), request.url.host)
+                g.solicitarRefrescoEscudo(p)
+                return g.anuncios().respuestaUrlBloqueada(request)
             }
         }
         if (request != null && ajustes.bloquearAnuncios && !request.isForMainFrame && !g.bloqueoPausadoEn(p.url)) {
