@@ -28,6 +28,9 @@ class Paleta(val oscuro: Boolean) {
  */
 class Pestana(val id: Int, val privada: Boolean) {
     var web: WebView? = null
+
+    /** El WebView de esta pestaña se creó con tema claro (modo «Claro» del sitio): las webs reciben «claro» aunque el sistema esté en oscuro. */
+    var temaClaro: Boolean = false
     var url: String = ""
     var titulo: String = ""
     var progreso: Int = 100
