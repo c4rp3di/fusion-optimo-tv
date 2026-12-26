@@ -4,7 +4,7 @@ import android.app.Activity
 import android.widget.LinearLayout
 
 /** Lo que el buscador universal necesita de MainActivity: datos abiertos y acciones sobre ellos. */
-interface AnfitrionBuscador {
+interface AnfitrionBuscador : ConCopia, ConCompartir {
     fun pestanas(): List<Pestana>
     fun activa(): Pestana?
     fun activar(p: Pestana)
@@ -29,8 +29,6 @@ interface AnfitrionBuscador {
     fun editarRegla(host: String)
     fun ejecutar(a: AccionMenu)
     fun abrirMenu(pagina: String)
-    fun copiar(texto: String)
-    fun compartir(texto: String)
 }
 
 enum class TipoBusqueda(val etiqueta: String, val icono: String, val alias: List<String>) {
@@ -264,6 +262,26 @@ class BuscadorUniversal(
             salida.add(ResultadoBusqueda(t, r.host, "CSS: " + r.nombre, listOf(
                 acc("Editar reglas de este sitio", false) { g.editarRegla(r.host) },
                 acc("Copiar el CSS", false) { g.copiar(r.css) }
+            )))
+        }
+        for (r in ReglasUsuario.listaJs()) {
+            if (!coincide(p, r.host + " " + r.titulo, "script js")) continue
+            salida.add(ResultadoBusqueda(t, if (r.host == ReglasUsuario.GLOBAL) "Todos los sitios" else r.host, "Script: " + r.titulo + (if (r.activa) "" else " (pausado)"), listOf(
+                acc("Editar reglas de este sitio", false) { g.editarRegla(r.host) },
+                acc("Copiar el script", false) { g.copiar(r.js) }
+            )))
+        }
+        for (r in ReglasUsuario.listaUrls()) {
+            if (!coincide(p, r.sitio + " " + r.patron, "url bloqueada")) continue
+            salida.add(ResultadoBusqueda(t, r.sitio, "Bloquear «" + r.patron + "»" + (if (r.activa) "" else " (pausada)"), listOf(
+                acc("Editar reglas de este sitio", false) { g.editarRegla(r.sitio) },
+                acc("Copiar el trozo de URL", false) { g.copiar(r.patron) }
+            )))
+        }
+        for (r in ReglasUsuario.listaToques()) {
+            if (!coincide(p, r.host + " " + r.texto + " " + r.selector, "toque automatico")) continue
+            salida.add(ResultadoBusqueda(t, r.host, "Toque automático: " + (if (r.texto.isNotEmpty()) "«" + r.texto + "»" else r.selector), listOf(
+                acc("Editar reglas de este sitio", false) { g.editarRegla(r.host) }
             )))
         }
         for (d in ReglasUsuario.listaDominios()) {
