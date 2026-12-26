@@ -19,10 +19,14 @@ class WebViewFondo(contexto: Context) : WebView(contexto) {
     /** Devuelve true si ahora mismo suena audio (o acaba de sonar). Se llama en el hilo principal. */
     var audioActivo: () -> Boolean = { false }
 
+    /** Pestaña de un sitio con «Mantener activa»: ignora el aviso de ventana oculta aunque no suene nada. */
+    @Volatile
+    var mantener: Boolean = false
+
     private var ocultoDeVerdad = false
 
     override fun onWindowVisibilityChanged(visibility: Int) {
-        if (activo && !ocultoDeVerdad && visibility == View.GONE && audioActivo()) return
+        if (!ocultoDeVerdad && visibility == View.GONE && (mantener || (activo && audioActivo()))) return
         super.onWindowVisibilityChanged(visibility)
     }
 
