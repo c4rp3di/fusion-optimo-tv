@@ -85,21 +85,36 @@ object BarraConfig {
         ElementoBarra("capa", "Quitar capa que tapa la página", "🧹", 36, G_PAG, AccionMenu.QUITAR_CAPA),
         ElementoBarra("guardar", "Guardar la página sin conexión", "💾", 36, G_PAG, AccionMenu.GUARDAR_SIN_CONEXION),
         ElementoBarra("pantalla", "Pantalla completa", "⛶", 36, G_PAG, AccionMenu.PANTALLA),
+        ElementoBarra("personalizar", "Personalizar este sitio", "🎛", 36, G_PAG, AccionMenu.PERSONALIZAR),
+        ElementoBarra("mantener", "Mantener activa con la pantalla bloqueada (sí / no)", "🔴", 36, G_PAG, AccionMenu.MANTENER_ACTIVA),
+        ElementoBarra("exportar", "Guardar la página como… (HTML, ZIP, PDF)", "🗃", 36, G_PAG, AccionMenu.EXPORTAR_PAGINA),
+        ElementoBarra("imagenes", "Cargar las imágenes de la página", "🖼", 36, G_PAG, AccionMenu.CARGAR_IMAGENES),
+        ElementoBarra("ahorro", "Ahorro de datos (cambia de modo)", "📉", 36, G_PAG, AccionMenu.AHORRO),
+        ElementoBarra("instalar", "Instalar como aplicación", "📲", 36, G_PAG, AccionMenu.INSTALAR_APP),
+        ElementoBarra("reglas", "Compartir las reglas de este sitio", "📤", 36, G_PAG, AccionMenu.COMPARTIR_REGLAS),
 
         ElementoBarra("marcadores", "Marcadores", "🔖", 36, G_GUARD, AccionMenu.MARCADORES),
         ElementoBarra("historial", "Historial", "🕘", 36, G_GUARD, AccionMenu.HISTORIAL),
         ElementoBarra("descargas", "Descargas", "⬇", 36, G_GUARD, AccionMenu.DESCARGAS),
         ElementoBarra("guardadas", "Páginas guardadas", "📁", 36, G_GUARD, AccionMenu.PAGINAS_GUARDADAS),
         ElementoBarra("apps", "Aplicaciones web guardadas", "🧩", 36, G_GUARD, AccionMenu.APPS_LOCALES),
+        ElementoBarra("listas", "Listas de enlaces", "📋", 36, G_GUARD, AccionMenu.LISTAS_ENLACES),
 
         ElementoBarra("devtools", "Herramientas de desarrollo", "🛠", 36, G_HERR, AccionMenu.HERRAMIENTAS),
         ElementoBarra("enlaces", "Buscar enlaces en la página", "🔗", 36, G_HERR, AccionMenu.BUSCAR_ENLACES),
         ElementoBarra("rastrear", "Rastrear el sitio", "🕸", 36, G_HERR, AccionMenu.RASTREAR),
         ElementoBarra("medio", "Reproducir el vídeo detectado", "▶", 36, G_HERR, AccionMenu.REPRODUCIR_MEDIO),
+        ElementoBarra("medio_guardar", "Guardar el vídeo detectado", "⬇", 36, G_HERR, AccionMenu.GUARDAR_MEDIO),
+        ElementoBarra("verrastreo", "Ver el último rastreo", "📊", 36, G_HERR, AccionMenu.VER_RASTREO),
+        ElementoBarra("scripts_sitio", "Scripts de este sitio", "📜", 36, G_HERR, AccionMenu.SCRIPTS_SITIO),
+        ElementoBarra("scripts_globales", "Scripts globales (todos los sitios)", "🌍", 36, G_HERR, AccionMenu.SCRIPTS_GLOBALES),
 
+        ElementoBarra("correo", "Correo temporal", "✉", 36, G_OPTIMO, AccionMenu.CORREO_TEMPORAL),
         ElementoBarra("buscatodo", "Buscador universal (pestañas, marcadores, historial, ajustes…)", "🔍", 36, G_OPTIMO, AccionMenu.BUSCADOR),
         ElementoBarra("centro", "Centro de protección", "🔰", 36, G_OPTIMO, AccionMenu.CENTRO),
-        ElementoBarra("aspecto", "Aspecto y barras", "🎨", 36, G_OPTIMO, AccionMenu.ASPECTO)
+        ElementoBarra("aspecto", "Aspecto y barras", "🎨", 36, G_OPTIMO, AccionMenu.ASPECTO),
+        ElementoBarra("privacidad", "Privacidad y datos", "🔒", 36, G_OPTIMO, AccionMenu.PRIVACIDAD),
+        ElementoBarra("copia", "Copia de seguridad", "🗄", 36, G_OPTIMO, AccionMenu.COPIA)
     )
 
     private const val DEF_SUP = "candado:32,omnibox:0,escudo:36,altavoz:36,marcadores:36,pantalla:36"
