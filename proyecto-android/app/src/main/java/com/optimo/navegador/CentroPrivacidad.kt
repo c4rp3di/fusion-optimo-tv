@@ -14,16 +14,12 @@ class InfoSitio(val host: String) {
 }
 
 /** Lo que el centro de privacidad necesita de MainActivity (pantallas que siguen allí y avisos). */
-interface AnfitrionPrivacidad {
+interface AnfitrionPrivacidad : ConAviso, ConCopia, ConMenu, ConAnuncios {
     fun pestana(): Pestana?
-    fun avisar(texto: String)
-    fun copiar(texto: String)
-    fun volverAlMenu()
     fun paginasGuardadas()
     fun listasEnlaces()
     fun reglasDe(sitio: String)
     fun almacenamientoDe(p: Pestana)
-    fun reinstalarAnuncios()
     fun borrarSesionGuardada()
 
     /** Sitios (sin «www.») de las pestañas normales abiertas. */
@@ -424,9 +420,12 @@ class CentroPrivacidad(
                     (if (ajustes.hayConservados(Conservar.COOKIES or Conservar.DATOS)) " Con sitios conservados se borra sitio por sitio, solo los que Optimo conoce." else ""),
                 "Borrar"
             ) {
-                limpieza.borrarCookiesYAlmacenamiento()
+                val quedan = limpieza.borrarCookiesYAlmacenamiento()
                 invalidar()
-                g.avisar("Cookies y datos de sitios borrados")
+                g.avisar(
+                    if (quedan > 0) "Borrado, salvo " + quedan + " cookie" + (if (quedan > 1) "s" else "") + " que no se pudo quitar"
+                    else "Cookies y datos de sitios borrados"
+                )
                 repintar()
             }
         }
