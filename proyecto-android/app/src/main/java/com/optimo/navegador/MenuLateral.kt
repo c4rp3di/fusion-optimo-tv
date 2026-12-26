@@ -8,12 +8,13 @@ import android.os.Looper
 enum class AccionMenu(val cierra: Boolean = true) {
     NUEVA, PRIVADA, MARCADORES, HISTORIAL, DESCARGAS, COMPARTIR, COPIAR_DIRECCION, IR_INICIO,
     PROTECCION_PAGINA, CENTRO, PRIVACIDAD, ASPECTO, OCULTAR_ELEMENTO, QUITAR_CAPA, PESTANAS,
-    BUSCAR_PAGINA, LEER, ESCRITORIO(false), PANTALLA, GUARDAR_SIN_CONEXION, EXPORTAR_PAGINA, BUSCAR_ENLACES, RASTREAR, VER_RASTREO,
-    CARGAR_IMAGENES, PERSONALIZAR, HERRAMIENTAS, REPRODUCIR_MEDIO, ABRIR_MEGA,
-    PAGINAS_GUARDADAS, APPS_LOCALES, LISTAS_ENLACES, REABRIR, CERRAR_TODAS, SALIR,
+    BUSCAR_PAGINA, LEER, ESCRITORIO(false), MANTENER_ACTIVA(false), PANTALLA, GUARDAR_SIN_CONEXION, EXPORTAR_PAGINA, BUSCAR_ENLACES, RASTREAR, VER_RASTREO,
+    CARGAR_IMAGENES, PERSONALIZAR, HERRAMIENTAS, REPRODUCIR_MEDIO, GUARDAR_MEDIO, ABRIR_MEGA,
+    CORREO_TEMPORAL, PAGINAS_GUARDADAS, APPS_LOCALES, LISTAS_ENLACES, REABRIR, CERRAR_TODAS, SALIR,
     MEDIA, SEGUNDO_PLANO, LECTURA_VOZ,
     BARRA, INICIO_AJUSTES, OSCURECER(false), AHORRO(false),
-    INSTALAR_APP, MOTOR, ARRANQUE, DEV_CAPTURA(false), COPIA, ACERCA, BUSCADOR
+    INSTALAR_APP, MOTOR, ARRANQUE, DEV_CAPTURA(false), COPIA, ACERCA, BUSCADOR,
+    COMPARTIR_REGLAS, SCRIPTS_GLOBALES, SCRIPTS_SITIO
 }
 
 /** Un botón de los accesos rápidos del menú. */
@@ -21,7 +22,7 @@ class AccesoMenu(val accion: AccionMenu, val icono: String, val etiqueta: String
 
 /** Accesos rápidos del menú: los posibles, los de por defecto y cuáles ha elegido el usuario (Aspecto › Accesos rápidos). */
 object AccesosMenu {
-    const val MAX = 8
+    const val MAX = 12
 
     val POOL: List<AccesoMenu> = listOf(
         AccesoMenu(AccionMenu.OCULTAR_ELEMENTO, "👆", "Ocultar", "Ocultar un elemento (tocar)"),
@@ -38,7 +39,28 @@ object AccesosMenu {
         AccesoMenu(AccionMenu.BUSCADOR, "🔍", "Buscar todo", "Buscador universal"),
         AccesoMenu(AccionMenu.LEER, "📖", "Lectura", "Modo lectura"),
         AccesoMenu(AccionMenu.PANTALLA, "⛶", "Completa", "Pantalla completa"),
-        AccesoMenu(AccionMenu.IR_INICIO, "⌂", "Inicio", "Ir a la pantalla de inicio")
+        AccesoMenu(AccionMenu.IR_INICIO, "⌂", "Inicio", "Ir a la pantalla de inicio"),
+        AccesoMenu(AccionMenu.PERSONALIZAR, "🎛", "Personalizar", "Personalizar este sitio"),
+        AccesoMenu(AccionMenu.CORREO_TEMPORAL, "✉", "Correo", "Correo temporal"),
+        AccesoMenu(AccionMenu.HERRAMIENTAS, "🛠", "Desarrollo", "Herramientas de desarrollo"),
+        AccesoMenu(AccionMenu.ESCRITORIO, "🖥", "Escritorio", "Versión de escritorio (activar o quitar)"),
+        AccesoMenu(AccionMenu.OSCURECER, "🌙", "Oscurecer", "Oscurecer las páginas (activar o quitar)"),
+        AccesoMenu(AccionMenu.PROTECCION_PAGINA, "🛡", "Protección", "Protección de esta página"),
+        AccesoMenu(AccionMenu.CARGAR_IMAGENES, "🖼", "Imágenes", "Cargar las imágenes de la página"),
+        AccesoMenu(AccionMenu.GUARDAR_SIN_CONEXION, "💾", "Guardar", "Guardar la página sin conexión"),
+        AccesoMenu(AccionMenu.RASTREAR, "🕸", "Rastrear", "Rastrear los enlaces de la página"),
+        AccesoMenu(AccionMenu.REABRIR, "↩", "Reabrir", "Reabrir una pestaña cerrada"),
+        AccesoMenu(AccionMenu.COMPARTIR_REGLAS, "📤", "Compartir reglas", "Compartir las reglas de este sitio"),
+        AccesoMenu(AccionMenu.COPIA, "🗄", "Copia", "Copia de seguridad"),
+        AccesoMenu(AccionMenu.MANTENER_ACTIVA, "🔴", "Activa", "Mantener activa con la pantalla bloqueada"),
+        AccesoMenu(AccionMenu.EXPORTAR_PAGINA, "🗃", "Guardar como", "Guardar la página como… (HTML, ZIP, PDF)"),
+        AccesoMenu(AccionMenu.AHORRO, "📉", "Ahorro", "Ahorro de datos (cambia de modo)"),
+        AccesoMenu(AccionMenu.INSTALAR_APP, "📲", "Instalar", "Instalar como aplicación"),
+        AccesoMenu(AccionMenu.LISTAS_ENLACES, "📋", "Listas", "Listas de enlaces"),
+        AccesoMenu(AccionMenu.VER_RASTREO, "📊", "Rastreo", "Ver el último rastreo"),
+        AccesoMenu(AccionMenu.PRIVACIDAD, "🔒", "Privacidad", "Privacidad y datos"),
+        AccesoMenu(AccionMenu.SCRIPTS_SITIO, "📜", "Scripts", "Scripts de este sitio"),
+        AccesoMenu(AccionMenu.SCRIPTS_GLOBALES, "🌍", "Globales", "Scripts globales (todos los sitios)")
     )
 
     private val DEFECTO = listOf(
@@ -84,6 +106,7 @@ interface AnfitrionMenu {
     fun hayMega(p: Pestana): Boolean
     fun imagenesBloqueadas(p: Pestana): Boolean
     fun escritorio(p: Pestana): Boolean
+    fun mantenerActiva(p: Pestana): Boolean
     fun buscador(): String
     fun arranque(): String
 
@@ -209,7 +232,15 @@ class MenuLateral(
 
         val rapidos = AccesosMenu.lista(ajustes)
         hoja.accesos(
-            rapidos.map { a -> Triple(a.icono, a.etiqueta, { hacer(a.accion) }) },
+            // Los interruptores (escritorio, oscurecer) no muestran su estado en un botón: se cierra el menú para ver el efecto y el aviso.
+            rapidos.map { a ->
+                Triple(a.icono, a.etiqueta, {
+                    if (a.accion.cierra) hacer(a.accion) else {
+                        hoja.cerrar()
+                        g.ejecutar(a.accion)
+                    }
+                })
+            },
             if (rapidos.size <= 6) 3 else 4
         )
 
@@ -284,6 +315,8 @@ class MenuLateral(
         val http = p.url.startsWith("http")
         hoja.fila("Buscar en la página", icono = "🔎") { hacer(AccionMenu.BUSCAR_PAGINA) }
         if (g.hayMedio(p)) hoja.fila("Reproducir vídeo en otra app…", "Hay un vídeo en esta página", icono = "▶") { hacer(AccionMenu.REPRODUCIR_MEDIO) }
+        val medioGuardable = p.medioDetectado?.let { EnlacesArchivo.esDescargable(it) && !ReproductorExterno.esMagnet(it) } == true
+        if (medioGuardable) hoja.fila("Guardar el vídeo en el dispositivo", (if (ReproductorExterno.esManifiesto(p.medioDetectado ?: "")) "Se bajan los trozos y se unen en un archivo" else "El archivo que se reproduciría"), icono = "⬇") { hacer(AccionMenu.GUARDAR_MEDIO) }
         if (g.hayMega(p)) hoja.fila("Abrir enlace de Mega en otra app…", icono = "▶") { hacer(AccionMenu.ABRIR_MEGA) }
         if (conPagina && http) hoja.fila("Modo lectura", icono = "📖") { hacer(AccionMenu.LEER) }
         hoja.interruptor("Versión de escritorio", null, g.escritorio(p)) { hacer(AccionMenu.ESCRITORIO) }
@@ -312,6 +345,12 @@ class MenuLateral(
         }
         hoja.seccion("Más")
         if (conPagina && http && !p.privada && !p.appWeb && !p.sinConexion) pintarInstalar(p)
+        if (conPagina && http && !p.privada && !p.appWeb && !p.sinConexion) {
+            hoja.interruptor(
+                "Mantener activa con la pantalla bloqueada", "Esta pestaña y las del mismo sitio siguen funcionando en segundo plano. Gasta batería (máx. 3 pestañas)",
+                g.mantenerActiva(p)
+            ) { hacer(AccionMenu.MANTENER_ACTIVA) }
+        }
         if (conPagina && http && !p.privada) hoja.fila("Personalizar este sitio…", "CSS propio, modo oscuro, emergentes…", icono = "🎛") { hacer(AccionMenu.PERSONALIZAR) }
         if (conPagina && (http || p.appWeb) && !p.privada) {
             val host = ReglasUsuario.clave(Omnibox.hostDe(p.url))
@@ -319,6 +358,7 @@ class MenuLateral(
                 hoja.fila("Conservar este sitio", "Que los borrados globales no le afecten", Conservar.resumen(ajustes.conservadoDe(host)), icono = "🔒") { ir(CONSERVAR) }
             }
         }
+        hoja.fila("Correo temporal", icono = "✉") { hacer(AccionMenu.CORREO_TEMPORAL) }
         if (conPagina) hoja.fila("Herramientas de desarrollo", icono = "🛠") { hacer(AccionMenu.HERRAMIENTAS) }
         hoja.fila("Ir a la pantalla de inicio", icono = "⌂") { hacer(AccionMenu.IR_INICIO) }
     }
