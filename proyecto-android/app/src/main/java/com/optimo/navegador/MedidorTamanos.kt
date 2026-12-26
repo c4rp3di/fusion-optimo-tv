@@ -107,7 +107,7 @@ class MedidorTamanos(private val ua: String, private val bloquear: Boolean, priv
         for (salto in 0..3) {
             val host = hostDe(url)
             if (host.isEmpty() || (bloquear && AdBlock.bloquea(host)) || !RedSegura.permitido(host, hostOrigen)) return -2L
-            val c = try { URL(url).openConnection() as HttpURLConnection } catch (e: Exception) { return -2L }
+            val c = try { ClienteSeguro.abrir(url, hostOrigen) } catch (e: Exception) { return -2L }
             try {
                 c.connectTimeout = 6000
                 c.readTimeout = 8000
