@@ -233,20 +233,25 @@ class LimpiezaDatos(
      * sitio por sitio (los que Optimo conoce: Android no permite listar el resto) saltándose esos. [hosts] permite calcular la lista antes
      * de vaciar el historial, de donde sale en buena parte.
      */
-    fun borrarCookiesYAlmacenamiento(hosts: List<String>? = null) {
+    fun borrarCookiesYAlmacenamiento(hosts: List<String>? = null): Int {
         if (!ajustes.hayConservados(Conservar.COOKIES or Conservar.DATOS)) {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()
             WebStorage.getInstance().deleteAllData()
-            return
+            return 0
         }
-        for (h in hosts ?: hostsConocidos()) {
+        val lista = hosts ?: hostsConocidos()
+        for (h in lista) {
             if (!ajustes.conservaHost(h, Conservar.COOKIES)) {
                 for (c in cookiesDeSitio(h)) borrarCookie(h, c.first)
             }
             if (!ajustes.conservaHost(h, Conservar.DATOS)) borrarOrigenes(h)
         }
         CookieManager.getInstance().flush()
+        // Comprobación: las cookies que seguían ahí y no eran de sitios conservados (el aviso no debe decir «borrado» si no lo está).
+        var quedan = 0
+        for (h in lista) if (!ajustes.conservaHost(h, Conservar.COOKIES)) quedan += cookiesDeSitio(h).size
+        return quedan
     }
 
     /** Historial, excepciones de certificado, cookies, almacenamiento y caché de la página abierta. */
@@ -332,7 +337,11 @@ class LimpiezaDatos(
         for (x in hostsCookies(host)) {
             val url = "https://" + x + "/"
             for (dom in listOf("", "; Domain=" + x, "; Domain=." + x)) {
-                cm.setCookie(url, nombre + "=; Max-Age=0; Path=/" + dom)
+                // Las cookies con prefijo __Secure- y __Host- (las de Google, por ejemplo) solo se aceptan, también para borrarlas, con «Secure».
+                // «Partitioned»: Cloudflare (cf_clearance) y otros ponen cookies particionadas, que solo se borran indicándolo.
+                for (seg in listOf("; Secure", "", "; Secure; SameSite=None; Partitioned")) {
+                    cm.setCookie(url, nombre + "=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/" + dom + seg)
+                }
             }
         }
         cm.flush()
