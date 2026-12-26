@@ -81,7 +81,7 @@ object VisorArchivos {
         if (tamano > limite) return false
         g.avisar(if (pdf) "Abriendo el PDF…" else "Abriendo el archivo…")
         val nombre = android.webkit.URLUtil.guessFileName(url, disposicion, mime)
-        val cookie = g.cookiesDe(url, false)
+        val hostOrigen = RedSegura.hostDe(g.paginaActual().ifEmpty { url })
         Thread {
             var f: File? = null
             try {
@@ -89,11 +89,14 @@ object VisorArchivos {
                 dir.mkdirs()
                 val arch = File(dir, "v" + System.nanoTime())
                 f = arch
-                val c = URL(url).openConnection() as HttpURLConnection
-                c.connectTimeout = 10000
-                c.readTimeout = 20000
-                if (!ua.isNullOrEmpty()) c.setRequestProperty("User-Agent", ua)
-                if (!cookie.isNullOrEmpty()) c.setRequestProperty("Cookie", cookie)
+                // Redirecciones una a una y cookies solo del sitio de cada salto (nunca las del primero al siguiente).
+                val c = DescargaSegura.abrir(url, hostOrigen, false, { h -> g.httpPermitido(h) || Omnibox.esLocal(h) }) { cx, salto ->
+                    cx.connectTimeout = 10000
+                    cx.readTimeout = 20000
+                    if (!ua.isNullOrEmpty()) cx.setRequestProperty("User-Agent", ua)
+                    val ck = g.cookiesDe(salto, false)
+                    if (!ck.isNullOrEmpty()) cx.setRequestProperty("Cookie", ck)
+                }
                 if (c.responseCode != 200) throw Exception("HTTP")
                 var total = 0L
                 c.inputStream.use { ins ->
