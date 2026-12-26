@@ -347,6 +347,11 @@ class VentanaApp : Activity() {
             return
         }
         try {
+            if (Anonimato.configurado) {
+                // El gestor de descargas de Android no usa el proxy: saldría con tu IP real.
+                Toast.makeText(this, "Con proxy activo no se puede descargar desde aquí (saldría sin proxy)", Toast.LENGTH_LONG).show()
+                return
+            }
             val nombre = URLUtil.guessFileName(url, cd, mime)
             val r = DownloadManager.Request(Uri.parse(url))
             if (!mime.isNullOrEmpty()) r.setMimeType(mime)
