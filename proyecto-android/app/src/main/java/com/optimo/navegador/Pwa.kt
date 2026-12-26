@@ -126,7 +126,7 @@ return JSON.stringify(o);}catch(e){return '';}})()"""
         var destino = url
         for (salto in 0..3) {
             if (!RedSegura.permitido(RedSegura.hostDe(destino), hostOrigen)) throw java.io.IOException("red local")
-            val c = URL(destino).openConnection() as HttpURLConnection
+            val c = ClienteSeguro.abrir(destino, hostOrigen)
             c.connectTimeout = 8000
             c.readTimeout = 8000
             c.instanceFollowRedirects = false
