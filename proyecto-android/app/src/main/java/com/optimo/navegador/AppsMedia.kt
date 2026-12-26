@@ -134,7 +134,7 @@ object AppsMedia {
             if (!magnet && !ReproductorExterno.esMega(url)) {
                 // Convención de MX Player y similares para reproductores que aceptan cabeceras.
                 val cab = ArrayList<String>()
-                if (!referer.isNullOrBlank()) { cab.add("Referer"); cab.add(referer) }
+                if (!referer.isNullOrBlank()) { PoliticaRed.sinDatos(referer)?.let { cab.add("Referer"); cab.add(it) } }
                 if (!ua.isNullOrBlank()) { cab.add("User-Agent"); cab.add(ua) }
                 if (cab.isNotEmpty()) i.putExtra("headers", cab.toTypedArray())
             }
