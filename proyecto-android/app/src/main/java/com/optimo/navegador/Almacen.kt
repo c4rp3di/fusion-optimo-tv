@@ -160,6 +160,21 @@ class ListaPersistente(private val archivo: File, private val maximo: Int) {
 /** Ajustes del usuario en SharedPreferences. */
 class Ajustes(contexto: Context) {
 
+    companion object {
+        /** Límites (ms) del intervalo del toque automático. */
+        const val TOQUE_MIN_MS = 100
+
+        /** Duraciones (min) de «Mantener activa» tras salir de Optimo; 0 = indefinido. */
+        val MANTENER_MIN = intArrayOf(5, 10, 15, 30, 60, 120, 240, 480, 720, 0)
+
+        fun textoMantener(min: Int): String = when {
+            min <= 0 -> "Indefinido"
+            min < 60 -> min.toString() + " min"
+            else -> (min / 60).toString() + " h"
+        }
+        const val TOQUE_MAX_MS = 2000
+    }
+
     private val sp = contexto.getSharedPreferences("optimo_ajustes", Context.MODE_PRIVATE)
 
     var motor: String
@@ -191,6 +206,21 @@ class Ajustes(contexto: Context) {
         get() = sp.getBoolean("oscuro", false)
         set(v) {
             sp.edit().putBoolean("oscuro", v).apply()
+        }
+
+    /** Modo claro para todas las webs (experimental, ver [modoPaginas]). */
+    private var paginasClaro: Boolean
+        get() = sp.getBoolean("paginas_claro", false)
+        set(v) {
+            sp.edit().putBoolean("paginas_claro", v).apply()
+        }
+
+    /** Cómo se muestran las páginas web en general: 0 normal, 1 oscurecer las que no tienen tema oscuro, 2 claro (aunque el sistema esté en oscuro). */
+    var modoPaginas: Int
+        get() = if (paginasClaro) 2 else if (oscurecerPaginas) 1 else 0
+        set(v) {
+            paginasClaro = v == 2
+            oscurecerPaginas = v == 1
         }
 
     /** Tamaño del texto de las páginas (%), para todos los sitios salvo los que tengan el suyo. */
@@ -229,6 +259,13 @@ class Ajustes(contexto: Context) {
         }
 
     /** Descargar solo con Wi-Fi (si no hay, la descarga espera). */
+    /** Descargar con el descargador de Optimo (cola, pausar y reanudar, red segura) en vez del gestor de descargas de Android. */
+    var descargasPropias: Boolean
+        get() = sp.getBoolean("descargas_propias", true)
+        set(v) {
+            sp.edit().putBoolean("descargas_propias", v).apply()
+        }
+
     var descargaSoloWifi: Boolean
         get() = sp.getBoolean("descarga_wifi", false)
         set(v) {
@@ -247,6 +284,13 @@ class Ajustes(contexto: Context) {
         get() = sp.getString("menu_rapidos", "") ?: ""
         set(v) {
             sp.edit().putString("menu_rapidos", v).apply()
+        }
+
+    /** Qué sale al pulsar el candado: ids separados por comas y en orden (ver [OpcionesCandado]). Vacío = los de por defecto; «-» = ninguno. */
+    var candadoOpciones: String
+        get() = sp.getString("candado_opciones", "") ?: ""
+        set(v) {
+            sp.edit().putString("candado_opciones", v.take(400)).apply()
         }
 
     /** Al abrir o cambiar de pestaña con audio sonando: 0 preguntar, 1 seguir sonando, 2 pausar. */
@@ -447,15 +491,20 @@ class Ajustes(contexto: Context) {
         if (v) ponerEnConjunto("escritorio_sitios", host)
     }
 
-    /** Modo oscuro de páginas en un sitio: 0 según el ajuste general, 1 siempre, 2 nunca. */
+    /**
+     * Modo oscuro de páginas en un sitio: 0 según el ajuste general, 1 siempre, 2 nunca, 3 claro (experimental: la web recibe «claro»
+     * aunque el sistema esté en oscuro; el WebView de la pestaña se crea con un tema claro).
+     */
     fun modoOscuroEn(host: String): Int =
-        if (enConjunto("oscuro_si", host)) 1 else if (enConjunto("oscuro_no", host)) 2 else 0
+        if (enConjunto("oscuro_claro", host)) 3 else if (enConjunto("oscuro_si", host)) 1 else if (enConjunto("oscuro_no", host)) 2 else 0
 
     fun fijarModoOscuroEn(host: String, modo: Int) {
         quitarDeConjunto("oscuro_si", host)
         quitarDeConjunto("oscuro_no", host)
+        quitarDeConjunto("oscuro_claro", host)
         if (modo == 1) ponerEnConjunto("oscuro_si", host)
         if (modo == 2) ponerEnConjunto("oscuro_no", host)
+        if (modo == 3) ponerEnConjunto("oscuro_claro", host)
     }
 
     // ---------------------------------------------------------------- más ajustes por sitio (por defecto: «según ajustes»)
@@ -544,6 +593,14 @@ class Ajustes(contexto: Context) {
         if (v) ponerEnConjunto("no_suspender", host)
     }
 
+    /** Sitios cuyas pestañas siguen activas con la pantalla bloqueada o al cambiar de pestaña (ver ServicioPestanasActivas). */
+    fun mantenerActivoEn(host: String): Boolean = enConjunto("mantener_activo", host)
+
+    fun fijarMantenerActivoEn(host: String, v: Boolean) {
+        quitarDeConjunto("mantener_activo", host)
+        if (v) ponerEnConjunto("mantener_activo", host)
+    }
+
     /** Tamaño del texto propio de un sitio (%), o 0 si usa el general. Vale también para sus subdominios. */
     fun textoZoomEn(host: String): Int {
         val s = conjunto("texto_zoom_sitios")
@@ -579,7 +636,7 @@ class Ajustes(contexto: Context) {
     private fun sitiosConTextoZoom(): List<String> = conjunto("texto_zoom_sitios").map { it.substringBefore('|') }
 
     private val CLAVES_SITIO = listOf(
-        "escritorio_sitios", "oscuro_si", "oscuro_no", "emergentes_ok", "emergentes_est", "emergentes_rec",
+        "escritorio_sitios", "oscuro_si", "oscuro_no", "oscuro_claro", "emergentes_ok", "emergentes_est", "emergentes_rec",
         "cookies3_si", "cookies3_no", "imagenes_si", "imagenes_no", "no_suspender"
     )
 
@@ -600,6 +657,7 @@ class Ajustes(contexto: Context) {
         if (en("escritorio_sitios")) l.add("Versión de escritorio")
         if (en("oscuro_si")) l.add("Modo oscuro: siempre")
         if (en("oscuro_no")) l.add("Modo oscuro: nunca")
+        if (en("oscuro_claro")) l.add("Modo oscuro: claro")
         if (en("emergentes_rec")) l.add("Emergentes: recomendado")
         if (en("emergentes_est")) l.add("Emergentes: estricto")
         if (en("emergentes_ok")) l.add("Emergentes: permitir todas")
@@ -627,6 +685,96 @@ class Ajustes(contexto: Context) {
         quitarTecnicasDe(h)
     }
 
+    // ---------------------------------------------------------------- compartir los ajustes de un solo sitio
+
+    /** Grupos de claves que se excluyen entre sí en un sitio (solo una de cada grupo puede estar puesta). */
+    private val GRUPOS_SITIO = listOf(
+        listOf("escritorio_sitios"), listOf("oscuro_si", "oscuro_no", "oscuro_claro"), listOf("emergentes_ok", "emergentes_est", "emergentes_rec"),
+        listOf("cookies3_si", "cookies3_no"), listOf("imagenes_si", "imagenes_no"), listOf("no_suspender")
+    )
+
+    /**
+     * Ajustes propios del sitio [host] (clave exacta) para compartirlos: escritorio, oscuro, emergentes, cookies de terceros, imágenes,
+     * suspensión, tamaño del texto y técnicas de bloqueo. La pausa del bloqueo no entra (caduca).
+     */
+    fun exportarSitioJson(host: String): org.json.JSONObject {
+        val h = claveSitio(host)
+        val o = org.json.JSONObject()
+        val claves = org.json.JSONArray()
+        for (k in CLAVES_SITIO) if (conjunto(k).contains(h)) claves.put(k)
+        o.put("claves", claves)
+        val z = conjunto("texto_zoom_sitios").firstOrNull { it.startsWith("$h|") }?.substringAfter('|')?.toIntOrNull()
+        if (z != null) o.put("texto_zoom", z.coerceIn(50, 200))
+        val t = org.json.JSONArray()
+        for (e in entradasTecnicas()) {
+            val p = e.split('|')
+            if (p.size == 3 && p[0] == h) t.put(org.json.JSONArray().put(p[1]).put(if (p[2] == "1") 1 else 0))
+        }
+        o.put("tecnicas", t)
+        return o
+    }
+
+    /** Cuántos ajustes trae [j] (el objeto «ajustes» de un archivo de sitio), sin aplicarlos. */
+    fun contarSitioJson(j: org.json.JSONObject): Int {
+        var n = 0
+        val pedidas = clavesSitioDe(j)
+        for (g in GRUPOS_SITIO) if (g.any { pedidas.contains(it) }) n++
+        if (j.has("texto_zoom")) n++
+        n += tecnicasSitioDe(j).size
+        return n
+    }
+
+    private fun clavesSitioDe(j: org.json.JSONObject): Set<String> {
+        val r = HashSet<String>()
+        val a = j.optJSONArray("claves") ?: return r
+        for (i in 0 until minOf(a.length(), 30)) {
+            val k = a.optString(i)
+            if (CLAVES_SITIO.contains(k)) r.add(k)
+        }
+        return r
+    }
+
+    private fun tecnicasSitioDe(j: org.json.JSONObject): List<Pair<String, Int>> {
+        val r = ArrayList<Pair<String, Int>>()
+        val a = j.optJSONArray("tecnicas") ?: return r
+        val validas = MotorAnuncios.TECNICAS.map { it.id }
+        for (i in 0 until minOf(a.length(), 50)) {
+            val x = a.optJSONArray(i) ?: continue
+            val id = x.optString(0)
+            val v = x.optInt(1, -1)
+            if (validas.contains(id) && (v == 0 || v == 1)) r.add(Pair(id, v))
+        }
+        return r
+    }
+
+    /**
+     * Aplica al sitio [host] los ajustes de [j]. No pisa lo que el sitio ya tenga propio: de cada grupo (oscuro, emergentes…), del tamaño
+     * del texto y de cada técnica solo se pone lo que aún no está decidido en este móvil. Devuelve cuántos se aplicaron.
+     */
+    fun importarSitioJson(host: String, j: org.json.JSONObject): Int {
+        val h = claveSitio(host)
+        if (h.isEmpty()) return 0
+        var n = 0
+        val pedidas = clavesSitioDe(j)
+        for (g in GRUPOS_SITIO) {
+            val nueva = g.firstOrNull { pedidas.contains(it) } ?: continue
+            if (g.any { conjunto(it).contains(h) }) continue
+            ponerEnConjunto(nueva, h)
+            if (conjunto(nueva).contains(h)) n++
+        }
+        if (j.has("texto_zoom") && !sitiosConTextoZoom().contains(h)) {
+            fijarTextoZoomEn(h, j.optInt("texto_zoom").coerceIn(50, 200))
+            n++
+        }
+        for ((id, v) in tecnicasSitioDe(j)) {
+            if (tecnicaSitio(id, h) == -1) {
+                fijarTecnicaSitio(id, h, v)
+                n++
+            }
+        }
+        return n
+    }
+
     /** Qué borrar al cerrar Optimo (suma de bits): 1 cookies y datos de sitios, 2 historial, 4 caché. */
     var borrarAlSalir: Int
         get() = sp.getInt("borrar_al_salir", 0).coerceIn(0, 7)
@@ -647,7 +795,7 @@ class Ajustes(contexto: Context) {
      * para multimedia/magnets (dependen del móvil) y «borrar al salir» (se decide en cada dispositivo).
      */
     private val tiposCopia: Map<String, String> = mapOf(
-        "anuncios" to "b", "cookies3" to "b", "dev_captura" to "b", "guardar_historial" to "b", "guardar_sesion" to "b",
+        "anuncios" to "b", "paginas_claro" to "b", "cookies3" to "b", "dev_captura" to "b", "guardar_historial" to "b", "guardar_sesion" to "b",
         "enlaces_otros" to "b", "enlaces_tipos" to "i", "rastro_otros" to "b", "rastro_cookies" to "b", "rastro_robots" to "b",
         "rastro_prof" to "i", "rastro_alcance" to "i", "rastro_sitemap" to "b", "rastro_medios" to "b", "rastro_miniaturas" to "b", "rastro_incluir" to "s", "rastro_excluir" to "s", "rastro_min_kb" to "i", "rastro_max_kb" to "i", "rastro_paginas" to "i", "rastro_min" to "i", "rastro_pausa" to "i", "https" to "b", "inicio_accesos" to "b", "inicio_buscador" to "b", "inicio_cuadrados" to "b", "inicio_enlace" to "b",
         "listas_wifi" to "b", "oscuro" to "b", "pip" to "b", "redirecciones" to "b", "segundo_plano" to "b",
@@ -657,11 +805,11 @@ class Ajustes(contexto: Context) {
         "inicio_subtitulo" to "s", "inicio_tema" to "s", "inicio_titulo" to "s", "lectura_fuente" to "s", "lectura_tema" to "s",
         "enlaces_propio" to "s", "listas_propias" to "s", "motor" to "s",
         "bloqueo_pausado" to "ss", "tecnicas_sitio" to "ss", "emergentes_ok" to "ss", "listas_activas" to "ss",
-        "escritorio_sitios" to "ss", "oscuro_si" to "ss", "oscuro_no" to "ss",
+        "escritorio_sitios" to "ss", "oscuro_si" to "ss", "oscuro_no" to "ss", "oscuro_claro" to "ss",
         "emergentes_est" to "ss", "emergentes_rec" to "ss", "cookies3_si" to "ss", "cookies3_no" to "ss",
-        "imagenes_si" to "ss", "imagenes_no" to "ss", "no_suspender" to "ss",
+        "imagenes_si" to "ss", "imagenes_no" to "ss", "no_suspender" to "ss", "mantener_activo" to "ss",
         "conservar_sitios" to "ss", "html_local_modo" to "i", "html_descargas" to "b", "texto_zoom" to "i", "forzar_zoom" to "b", "alto_contraste" to "b", "reducir_anim" to "b", "menu_rapidos" to "s", "descarga_confirmar" to "b", "descarga_wifi" to "b", "descarga_recordar" to "b", "texto_zoom_sitios" to "ss",
-        "pwa_aviso" to "i", "pwa_rechazados" to "ss", "inicio_apps" to "i", "pwa_borrar_todo" to "b", "visor_archivos" to "b", "exportar_sin_scripts" to "b", "menu_buscador" to "b", "red_local_bloq" to "b", "rechazar_rutas_propias" to "b"
+        "pwa_aviso" to "i", "pwa_rechazados" to "ss", "inicio_apps" to "i", "pwa_borrar_todo" to "b", "visor_archivos" to "b", "exportar_sin_scripts" to "b", "menu_buscador" to "b", "red_local_bloq" to "b", "rechazar_rutas_propias" to "b", "anon_huella" to "i", "anon_limpiar" to "b", "anon_region" to "s", "anon_tor_auto" to "b"
     )
 
     fun exportarJson(): org.json.JSONObject {
@@ -920,11 +1068,84 @@ class Ajustes(contexto: Context) {
             sp.edit().putBoolean("menu_buscador", v).apply()
         }
 
+    /** Mostrar el aviso «Toque automático» cada vez que Optimo toca un elemento por una regla. */
+    var toqueAviso: Boolean
+        get() = sp.getBoolean("toque_aviso", true)
+        set(v) {
+            sp.edit().putBoolean("toque_aviso", v).apply()
+        }
+
+    /** Cómo se entera el toque automático de que apareció su elemento: 0 = aviso de la página, 1 = consulta periódica, 2 = ambos (por defecto). */
+    var toqueMetodo: Int
+        get() = sp.getInt("toque_metodo", 2).coerceIn(0, 2)
+        set(v) {
+            sp.edit().putInt("toque_metodo", v.coerceIn(0, 2)).apply()
+        }
+
+    /** Posición en [Ajustes.MANTENER_MIN]: cuánto tiempo se mantienen activas las pestañas tras salir de Optimo (por defecto 2 h). */
+    var mantenerIdx: Int
+        get() = sp.getInt("mantener_idx", 5).coerceIn(0, Ajustes.MANTENER_MIN.size - 1)
+        set(v) {
+            sp.edit().putInt("mantener_idx", v.coerceIn(0, Ajustes.MANTENER_MIN.size - 1)).apply()
+        }
+
+    /** Límite en milisegundos de «Mantener activa» tras salir de la app; 0 = sin límite. */
+    fun mantenerLimiteMs(): Long = Ajustes.MANTENER_MIN[mantenerIdx] * 60_000L
+
+    /** Cada cuántos milisegundos mira el toque automático si ha aparecido su elemento (menos = antes, algo más de batería en sitios con reglas). */
+    var toquePeriodoMs: Int
+        get() = sp.getInt("toque_periodo_ms", 250).coerceIn(Ajustes.TOQUE_MIN_MS, Ajustes.TOQUE_MAX_MS)
+        set(v) {
+            sp.edit().putInt("toque_periodo_ms", v.coerceIn(Ajustes.TOQUE_MIN_MS, Ajustes.TOQUE_MAX_MS)).apply()
+        }
+
     /** Las webs de internet no pueden pedir nada a tu red local (router, NAS, localhost) desde dentro de la página. */
     var bloquearRedLocal: Boolean
         get() = sp.getBoolean("red_local_bloq", true)
         set(v) {
             sp.edit().putBoolean("red_local_bloq", v).apply()
+        }
+
+    /** Anonimato: huella digital del navegador. 0 = desactivado, 1 = estándar, 2 = estricto (ver [Anonimato]). */
+    var anonHuella: Int
+        get() = sp.getInt("anon_huella", 1).coerceIn(0, 2)
+        set(v) {
+            sp.edit().putInt("anon_huella", v.coerceIn(0, 2)).apply()
+        }
+
+    /** Quitar de los enlaces los parámetros de seguimiento (utm_*, fbclid, gclid…). */
+    var anonLimpiarUrl: Boolean
+        get() = sp.getBoolean("anon_limpiar", true)
+        set(v) {
+            sp.edit().putBoolean("anon_limpiar", v).apply()
+        }
+
+    /** Proxy por el que sale todo el tráfico (WebView y red propia); vacío = conexión directa. No entra en la copia de seguridad. */
+    var anonProxy: String
+        get() = sp.getString("anon_proxy", "") ?: ""
+        set(v) {
+            sp.edit().putString("anon_proxy", v.trim()).apply()
+        }
+
+    /** Zona horaria e idioma anunciados, «zona|idioma» (p. ej. «Europe/Berlin|de-DE»); vacío = los reales. */
+    var anonRegion: String
+        get() = sp.getString("anon_region", "") ?: ""
+        set(v) {
+            sp.edit().putString("anon_region", v.trim().take(80)).apply()
+        }
+
+    /** Con Tor elegido, Optimo conecta OptimoTor al empezar y la desconecta al dejar de usar Tor o al cerrarse. */
+    var anonTorAuto: Boolean
+        get() = sp.getBoolean("anon_tor_auto", true)
+        set(v) {
+            sp.edit().putBoolean("anon_tor_auto", v).apply()
+        }
+
+    /** Con proxy, permitir pestañas privadas aunque no se confirme que su perfil aislado también use el proxy. No entra en la copia. */
+    var anonPrivadasProxy: Boolean
+        get() = sp.getBoolean("anon_privadas_proxy", false)
+        set(v) {
+            sp.edit().putBoolean("anon_privadas_proxy", v).apply()
         }
 
     /** Rechazar los .html que otra app abra con una ruta file:// a los datos privados de Optimo. Desactivado: se abre como siempre. */
@@ -1082,6 +1303,13 @@ class Ajustes(contexto: Context) {
         get() = sp.getBoolean("dev_sencillo", false)
         set(v) {
             sp.edit().putBoolean("dev_sencillo", v).apply()
+        }
+
+    /** Alto del panel de desarrollo como fracción (0–1) del espacio que comparte con la página; uno por modo (sencillo y profesional). */
+    var devAlto: Float
+        get() = sp.getFloat(if (devSencillo) "dev_alto_sencillo" else "dev_alto", 0.5f)
+        set(v) {
+            sp.edit().putFloat(if (devSencillo) "dev_alto_sencillo" else "dev_alto", v).apply()
         }
 
     // ---------------------------------------------------------------- bloqueo de anuncios pausado por sitio
