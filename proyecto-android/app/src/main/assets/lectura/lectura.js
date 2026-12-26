@@ -118,7 +118,9 @@ function(o){
       '.bar button{min-width:44px;height:40px;border:0;border-radius:10px;background:transparent;color:var(--fg);font-size:17px;font-family:inherit}',
       '.bar button:active{background:var(--bor)}',
       '.bar .sp{flex:1}',
-      '.art{max-width:42em;margin:0 auto;padding:18px 18px 80px}',
+      '.art{position:relative;max-width:42em;margin:0 auto;padding:18px 18px 80px}',
+      '.art .leyendo{background:rgba(255,193,7,.12);border-radius:4px}',
+      '.pal{position:absolute;z-index:1;pointer-events:none;background:rgba(255,193,7,.34);border-radius:3px}',
       'h1.t{font-size:1.5em;line-height:1.25;margin:.4em 0 .3em}',
       '.meta{color:var(--mut);font-size:.8em;margin-bottom:1.4em;font-family:system-ui,sans-serif}',
       '.art p,.art li,.art blockquote,.art pre,.art table{margin:0 0 1em}',
@@ -186,6 +188,114 @@ function(o){
     host.style.setProperty('right','0'); host.style.setProperty('bottom','0'); host.style.setProperty('z-index','2147483647');
     (document.body||document.documentElement).appendChild(host);
 
+    // ---------------------------------------------------------------- voz: bloques, palabra marcada y toque para seguir desde ahí
+    // Cada bloque (título, párrafo, ítem…) se lee como un trozo aparte. El texto de un bloque es siempre el mismo que ve la app
+    // (mapaDe), y de él salen tanto lo que se lee como las posiciones de la palabra marcada y de la palabra tocada.
+    var BLOQUES='p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,figcaption,td,th';
+    var els=null, mapas=[], indice=new Map(), vozActiva=false, bloqueAct=-1, marcas=[];
+    var TXT_VOZ=['Leer en voz alta','Pausar la lectura','Seguir leyendo'], ICO_VOZ=['🔊','⏸','▶'];
+    function mapaDe(el){
+      var tw=document.createTreeWalker(el,5), s=[], pn=[], po=[], n;
+      function esp(nodo,k){ if(s.length&&s[s.length-1]!==' '){ s.push(' '); pn.push(nodo); po.push(k); } }
+      while((n=tw.nextNode())){
+        if(n.nodeType===1){ if(n.tagName==='BR'&&pn.length) esp(pn[pn.length-1],po[po.length-1]); continue; }
+        var b=n.parentElement&&n.parentElement.closest(BLOQUES);
+        if(b!==el) continue; // el texto de un bloque anidado es de ese bloque (así no se lee dos veces)
+        var v=n.nodeValue;
+        for(var k=0;k<v.length;k++){
+          if(/\s/.test(v.charAt(k))) esp(n,k); else { s.push(v.charAt(k)); pn.push(n); po.push(k); }
+        }
+      }
+      if(s.length&&s[s.length-1]===' '){ s.pop(); pn.pop(); po.pop(); }
+      return {t:s.join(''), n:pn, o:po};
+    }
+    function listaBloques(){
+      if(els) return els;
+      els=[];
+      var cand=[ht], q=cuerpo.querySelectorAll(BLOQUES);
+      for(var i=0;i<q.length;i++) cand.push(q[i]);
+      for(var j=0;j<cand.length;j++){
+        var m=mapaDe(cand[j]);
+        if(!m.t) continue;
+        indice.set(cand[j],els.length); els.push(cand[j]); mapas.push(m);
+      }
+      return els;
+    }
+    function enVista(r){ return r.top>=64&&r.bottom<=lect.clientHeight-24; }
+    function limpiarMarcas(){ for(var i=0;i<marcas.length;i++) marcas[i].style.display='none'; }
+    function apagar(){
+      if(bloqueAct>=0&&els&&els[bloqueAct]) els[bloqueAct].classList.remove('leyendo');
+      bloqueAct=-1; limpiarMarcas();
+    }
+    function bloque(i){
+      listaBloques();
+      var el=els[i]; if(!el) return;
+      if(bloqueAct>=0&&els[bloqueAct]) els[bloqueAct].classList.remove('leyendo');
+      bloqueAct=i; el.classList.add('leyendo'); limpiarMarcas();
+      if(!enVista(el.getBoundingClientRect())) el.scrollIntoView({block:'center'});
+    }
+    function rangoDe(m,ini,fin){
+      ini=Math.max(0,ini); fin=Math.min(m.t.length,fin);
+      if(fin<=ini) return null;
+      var rg=document.createRange();
+      rg.setStart(m.n[ini],m.o[ini]); rg.setEnd(m.n[fin-1],m.o[fin-1]+1);
+      return rg;
+    }
+    function palabra(i,ini,fin){
+      listaBloques();
+      if(!els[i]) return;
+      if(bloqueAct!==i) bloque(i);
+      var rg; try{ rg=rangoDe(mapas[i],ini,fin); }catch(e){ return; }
+      if(!rg) return;
+      var rs=rg.getClientRects(), ar=art.getBoundingClientRect();
+      for(var k=0;k<rs.length;k++){
+        var d=marcas[k];
+        if(!d){ d=document.createElement('div'); d.className='pal'; art.appendChild(d); marcas[k]=d; }
+        d.style.display='block'; d.style.left=(rs[k].left-ar.left)+'px'; d.style.top=(rs[k].top-ar.top)+'px';
+        d.style.width=rs[k].width+'px'; d.style.height=rs[k].height+'px';
+      }
+      for(var z=rs.length;z<marcas.length;z++) marcas[z].style.display='none';
+      if(rs.length&&!enVista(rs[0])){ var pe=rg.startContainer.parentElement; if(pe) pe.scrollIntoView({block:'center'}); }
+    }
+    // Dónde empezar a leer: el primer bloque a la vista y, si empieza fuera de pantalla, la primera palabra cuya línea se ve entera.
+    function inicioVisible(){
+      listaBloques();
+      for(var i=0;i<els.length;i++){
+        var r=els[i].getBoundingClientRect();
+        if(r.bottom<=70) continue; // por encima de lo que se ve (la barra ocupa unos 52 px)
+        if(r.top>=56) return [i,0];
+        var m=mapas[i], re=/\S+/g, w;
+        while((w=re.exec(m.t))){
+          try{
+            var rg=rangoDe(m,w.index,w.index+w[0].length), rs=rg&&rg.getClientRects();
+            if(rs&&rs.length&&rs[0].top>=58) return [i,w.index];
+          }catch(e){}
+        }
+      }
+      return [0,0];
+    }
+    // Con la voz activa, tocar una palabra avisa a la app para seguir leyendo desde ella (la más cercana al toque).
+    art.addEventListener('click',function(ev){
+      if(!vozActiva||!els) return;
+      var t=ev.target; if(!t||!t.closest||t.closest('a,button')) return;
+      var el=t, idx;
+      while(el&&el!==art){ if(indice.has(el)){ idx=indice.get(el); break; } el=el.parentElement; }
+      if(idx===undefined) return;
+      var m=mapas[idx], mejor=-1, dmin=1e12, x=ev.clientX, y=ev.clientY, re=/\S+/g, w;
+      while((w=re.exec(m.t))){
+        var rg; try{ rg=rangoDe(m,w.index,w.index+w[0].length); }catch(e){ continue; }
+        if(!rg) continue;
+        var rs=rg.getClientRects();
+        for(var k=0;k<rs.length;k++){
+          var r=rs[k], dx=x<r.left?r.left-x:(x>r.right?x-r.right:0), dy=y<r.top?r.top-y:(y>r.bottom?y-r.bottom:0), dd=dx*dx+dy*dy;
+          if(dd<dmin){ dmin=dd; mejor=w.index; }
+        }
+      }
+      if(mejor<0) return;
+      ev.preventDefault();
+      console.log('optimo-lectura:ir:'+idx+':'+mejor);
+    });
+
     var api={
       abierto:true,
       cerrar:function(){
@@ -198,13 +308,19 @@ function(o){
         }catch(e){}
         console.log('optimo-lectura:cerrar');
       },
-      voz:function(activa){ bVoz.textContent=activa?'⏹':'🔊'; },
-      texto:function(){
-        var partes2=[titulo];
-        var bl=cuerpo.querySelectorAll('p,h1,h2,h3,h4,h5,h6,li,blockquote,pre,figcaption');
-        for(var j=0;j<bl.length;j++){ var tt=(bl[j].textContent||'').replace(/\s+/g,' ').trim(); if(tt) partes2.push(tt); }
-        return JSON.stringify({lang:document.documentElement.lang||'',texto:partes2.join('\n')});
-      }
+      // Estado de la voz: 0 parada, 1 leyendo (botón ⏸), 2 en pausa (botón ▶, se conserva la marca). Con 1 o 2 se puede tocar una palabra.
+      voz:function(e){
+        var est=(e===true||e===1)?1:(e===2?2:0);
+        bVoz.textContent=ICO_VOZ[est]; bVoz.title=TXT_VOZ[est]; bVoz.setAttribute('aria-label',TXT_VOZ[est]);
+        vozActiva=est>0; if(est===0) apagar();
+      },
+      bloques:function(){
+        listaBloques();
+        var b=[]; for(var i=0;i<mapas.length;i++) b.push(mapas[i].t);
+        return JSON.stringify({lang:document.documentElement.lang||'',bloques:b,inicio:inicioVisible()});
+      },
+      bloque:bloque,
+      palabra:palabra
     };
     window[ID]=api;
     return 'ok';
