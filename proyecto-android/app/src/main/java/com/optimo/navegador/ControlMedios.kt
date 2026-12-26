@@ -20,10 +20,8 @@ import android.widget.TextView
 import android.webkit.URLUtil
 
 /** Lo que el control de medios necesita de MainActivity. */
-interface AnfitrionControlMedios {
+interface AnfitrionControlMedios : ConAviso, ConCopia {
     fun pestanaActual(): Pestana?
-    fun avisar(texto: String)
-    fun copiar(texto: String)
     fun cargarEnActual(url: String)
 
     /** Lista de opciones (en el panel lateral): título y (texto, acción). */
