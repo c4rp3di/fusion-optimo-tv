@@ -189,6 +189,63 @@ object AppLocal {
 })();
 """
 
+    /**
+     * Script de inicio de documento para páginas web normales (1.78.0), en todos los marcos. Recuerda los últimos blobs (hasta 128 MB, 60 s
+     * tras revocarlos) y, cuando la página pulsa un `<a download href="blob:...">`, avisa a Optimo (`pedir`). Optimo no escribe nada hasta
+     * que el usuario confirma; entonces responde `go` con un token de un solo uso y solo este marco pasa el blob a trozos.
+     */
+    val GUION_WEB: String = """
+(function(){
+  if(window.__optimoWeb)return; window.__optimoWeb=1;
+  var mapa=new Map(),P=null,paso=null;
+  var crear=URL.createObjectURL,revocar=URL.revokeObjectURL;
+  URL.createObjectURL=function(o){
+    var u=crear.apply(URL,arguments);
+    try{ if(o&&typeof o.size==='number'&&o.size<=134217728){ mapa.set(u,o); if(mapa.size>4){ mapa.delete(mapa.keys().next().value); } } }catch(e){}
+    return u;
+  };
+  URL.revokeObjectURL=function(u){
+    try{ setTimeout(function(){ mapa.delete(u); },60000); }catch(e){}
+    return revocar.apply(URL,arguments);
+  };
+  function puente(){
+    if(!P&&window.${NOMBRE_PUENTE}){ P=window.${NOMBRE_PUENTE}; P.onmessage=recibir; }
+    return P;
+  }
+  function enviar(m){ var q=puente(); if(q){ q.postMessage(JSON.stringify(m)); return true; } return false; }
+  function aviso(a){
+    try{ if(a&&a.href&&String(a.href).indexOf('blob:')===0){ var o=mapa.get(String(a.href)); enviar({a:'pedir',u:String(a.href),n:String(a.download||''),s:(o&&o.size)||0}); } }catch(e){}
+  }
+  var clic=HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click=function(){ aviso(this); return clic.apply(this,arguments); };
+  document.addEventListener('click',function(e){ var a=e.target&&e.target.closest?e.target.closest('a[download]'):null; aviso(a); },true);
+  function recibir(ev){
+    var m=ev.data;
+    if(m==='ok'){ if(paso)paso(); return; }
+    if(m==='no'){ paso=null; return; }
+    var j; try{ j=JSON.parse(m); }catch(e){ return; }
+    if(j&&j.go&&j.t&&!paso)transferir(j.t,String(j.u||''),String(j.n||''));
+  }
+  function transferir(T,U,N){
+    var b=mapa.get(U);
+    (b?Promise.resolve(b):fetch(U).then(function(r){return r.blob();})).then(function(blob){
+      var total=blob.size,pos=0,CH=786432;
+      paso=function(){
+        if(pos>=total){ paso=null; enviar({a:'fin',t:T}); return; }
+        var parte=blob.slice(pos,Math.min(pos+CH,total)); pos+=CH;
+        var fr=new FileReader();
+        fr.onload=function(){ var d=String(fr.result); enviar({a:'dat',t:T,d:d.substring(d.indexOf(',')+1)}); };
+        fr.onerror=function(){ paso=null; enviar({a:'err',t:T}); };
+        fr.readAsDataURL(parte);
+      };
+      enviar({a:'ini',t:T,n:N,m:blob.type||'application/octet-stream',s:total});
+    }).catch(function(){ paso=null; enviar({a:'err',t:T}); });
+  }
+  puente();
+  document.addEventListener('DOMContentLoaded',puente);
+})();
+"""
+
     /** Script que se ejecuta en la página cuando Optimo recibe la descarga: pasa el blob a trozos, con confirmación de cada uno. */
     fun guionDescarga(token: String, blobUrl: String, nombre: String): String = """
 (function(){
